@@ -101,7 +101,7 @@ export function SpecialWorkDaysPanel({ specialDays }: SpecialWorkDaysPanelProps)
   useEffect(() => {
     if (formData.apply_to_selected_employees && employees.length === 0) {
       setLoadingEmployees(true)
-      listEmployees()
+      listEmployees({ excludeResigned: true })
         .then(setEmployees)
         .finally(() => setLoadingEmployees(false))
     }

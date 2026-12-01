@@ -136,7 +136,7 @@ export function AllowanceList({ adjustments, isHROrAdmin }: AllowanceListProps) 
       (formData.scope_type === "specific_employees" || formData.scope_type === "all_except")
     if (needsEmployees && employees.length === 0) {
       setLoadingEmployees(true)
-      listEmployees()
+      listEmployees({ excludeResigned: true })
         .then(setEmployees)
         .finally(() => setLoadingEmployees(false))
     }

@@ -57,10 +57,14 @@ export async function getMyRoles(): Promise<UserRoleWithRelations[]> {
   return (data || []) as UserRoleWithRelations[]
 }
 
-export async function listEmployees(): Promise<EmployeeWithRelations[]> {
+/**
+ * @param options.excludeResigned Bỏ nhân viên đã nghỉ việc. Dùng cho mọi ô chọn / bộ lọc nhân viên;
+ * chỉ trang danh sách Nhân viên (có bộ lọc trạng thái riêng) mới cần lấy cả người đã nghỉ.
+ */
+export async function listEmployees(options?: { excludeResigned?: boolean }): Promise<EmployeeWithRelations[]> {
   const supabase = await createClient()
 
-  const { data, error } = await supabase
+  let query = supabase
     .from("employees")
     .select(`
       *,
@@ -69,6 +73,10 @@ export async function listEmployees(): Promise<EmployeeWithRelations[]> {
       shift:work_shifts(*)
     `)
     .order("employee_code", { ascending: true })
+
+  if (options?.excludeResigned) query = query.neq("status", "resigned")
+
+  const { data, error } = await query
 
   if (error) {
     console.error("Error listing employees:", error)

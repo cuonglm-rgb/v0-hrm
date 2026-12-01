@@ -35,7 +35,8 @@ export default async function AttendanceManagementPage() {
   const [employee, userRoles, employees, canApproveRequests, specialDays, holidaysCurrentYear, holidaysPrevYear, saturdayPermission, saturdayResult] = await Promise.all([
     getMyEmployee(),
     getMyRoles(),
-    listEmployees(),
+    // Chỉ nhân viên đang làm: dùng cho ô chọn nhân viên (lịch sử chấm công, phân công thứ 7)
+    listEmployees({ excludeResigned: true }),
     checkCanApproveRequests(),
     listSpecialWorkDays(),
     getHolidays(currentYear),
