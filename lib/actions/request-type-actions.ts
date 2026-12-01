@@ -441,67 +441,13 @@ export async function listEmployeeRequestsWithMyApprovalStatus(filters?: {
     })) as (EmployeeRequestWithRelations & { my_approval_status?: string })[]
   }
 
-  // Nếu không phải HR/Admin, chỉ lấy phiếu mà user được chỉ định duyệt
-  // Bước 1: Lấy danh sách request_id mà user được chỉ định làm người duyệt
-  // và thông tin thứ tự duyệt (display_order) + trạng thái hiện tại
-  const { data: assignedRequests } = await supabase
-    .from("request_assigned_approvers")
-    .select("request_id, status, display_order")
-    .eq("approver_id", currentEmployee.id)
-
-  if (!assignedRequests || assignedRequests.length === 0) {
-    return []
-  }
-
-  const assignedRequestIds = assignedRequests.map(r => r.request_id)
-
-  // Bước 2: Lấy toàn bộ người duyệt của các phiếu đó để xác định bước hiện tại.
-  // Dùng service client để thấy TẤT CẢ assignees (bypass RLS), tránh người bước 2 thấy phiếu chưa qua bước 1.
-  const serviceSupabase = createServiceClient()
-  const { data: allApprovers } = await serviceSupabase
-    .from("request_assigned_approvers")
-    .select("request_id, status, display_order")
-    .in("request_id", assignedRequestIds)
-
-  // Cùng 1 người có thể được gán nhiều bước trong 1 phiếu: ưu tiên dòng pending có bước nhỏ nhất
-  // (để canApproveNow đúng khi đến lượt bước sớm nhất của họ)
-  const approvalMap = new Map<string, string>()
-  const myDisplayOrderByRequest = new Map<string, number>()
-  for (const a of assignedRequests as any[]) {
-    const order = a.display_order ?? 1
-    const prevStatus = approvalMap.get(a.request_id)
-    if (prevStatus === undefined) {
-      approvalMap.set(a.request_id, a.status)
-      myDisplayOrderByRequest.set(a.request_id, order)
-    } else if (a.status === "pending" && prevStatus !== "pending") {
-      approvalMap.set(a.request_id, "pending")
-      myDisplayOrderByRequest.set(a.request_id, order)
-    } else if (a.status === "pending" && prevStatus === "pending" && order < (myDisplayOrderByRequest.get(a.request_id) ?? 1)) {
-      myDisplayOrderByRequest.set(a.request_id, order)
-    }
-  }
-
-  // Tính bước hiện tại từng phiếu (để UI biết phiếu nào user được phép duyệt ngay)
-  const currentStepByRequest = new Map<string, number | null>()
-  if (allApprovers) {
-    for (const row of allApprovers) {
-      const requestId = row.request_id as string
-      if (!currentStepByRequest.has(requestId)) {
-        const pendingForRequest = allApprovers.filter((r: any) => r.request_id === requestId && r.status === "pending")
-        if (pendingForRequest.length === 0) {
-          currentStepByRequest.set(requestId, null)
-        } else {
-          const minOrder = Math.min(...pendingForRequest.map((r: any) => r.display_order || 1))
-          currentStepByRequest.set(requestId, minOrder)
-        }
-      }
-    }
-  }
-
-  // Lấy TẤT CẢ phiếu mà user được chỉ định duyệt (mọi trạng thái: chờ duyệt, đã duyệt, từ chối)
-  const uniqueRequestIds = [...new Set(assignedRequestIds)]
-
-  // Bước 2: Lấy chi tiết các phiếu đó
+  // Nếu không phải HR/Admin, chỉ lấy phiếu mà user được chỉ định duyệt.
+  //
+  // Lấy bằng MỘT truy vấn join (request_assigned_approvers!inner) thay vì gom hết id phiếu
+  // từng được gán rồi .in("id", [...]). Cách cũ hỏng dần theo thời gian với người duyệt lâu năm:
+  //  - danh sách id dài ra mãi -> URL hàng chục KB, vượt giới hạn header và truy vấn lỗi hẳn;
+  //  - số dòng vượt 1000 -> PostgREST cắt cụt âm thầm, phiếu biến mất khỏi danh sách chờ duyệt.
+  // Giờ bộ lọc thời gian (historyFrom) áp ngay trong truy vấn nên kết quả chỉ gồm phiếu đang xem.
   let query = supabase
     .from("employee_requests")
     .select(`
@@ -510,9 +456,10 @@ export async function listEmployeeRequestsWithMyApprovalStatus(filters?: {
       approver:employees!approver_id(id, full_name),
       canceller:employees!employee_requests_cancelled_by_fkey(id, full_name, employee_code),
       request_type:request_types!request_type_id(*),
-      time_slots:request_time_slots(*)
+      time_slots:request_time_slots(*),
+      my_assignments:request_assigned_approvers!inner(status, display_order)
     `)
-    .in("id", uniqueRequestIds)
+    .eq("my_assignments.approver_id", currentEmployee.id)
     .order("created_at", { ascending: false })
 
   if (filters?.status) query = query.eq("status", filters.status)
@@ -532,7 +479,57 @@ export async function listEmployeeRequestsWithMyApprovalStatus(filters?: {
 
   warnIfTruncated("listEmployeeRequestsWithMyApprovalStatus", data)
 
-  return (data || []).map(r => {
+  const rows = (data || []) as any[]
+
+  // Trạng thái + bước duyệt của chính user trên từng phiếu.
+  // Cùng 1 người có thể được gán nhiều bước trong 1 phiếu: ưu tiên dòng pending có bước nhỏ nhất
+  // (để canApproveNow đúng khi đến lượt bước sớm nhất của họ)
+  const approvalMap = new Map<string, string>()
+  const myDisplayOrderByRequest = new Map<string, number>()
+  for (const r of rows) {
+    const mine = (r.my_assignments || []) as { status: string; display_order: number | null }[]
+    const myPending = mine.filter(a => a.status === "pending")
+    const chosen = myPending.length > 0
+      ? myPending.reduce((min, a) => ((a.display_order ?? 1) < (min.display_order ?? 1) ? a : min))
+      : mine[0]
+    if (chosen) {
+      approvalMap.set(r.id, chosen.status)
+      myDisplayOrderByRequest.set(r.id, chosen.display_order ?? 1)
+    }
+  }
+
+  // Tính bước hiện tại (bước nhỏ nhất còn pending) cho các phiếu đang chờ duyệt, để UI biết
+  // phiếu nào user được phép duyệt ngay. Phiếu đã xử lý xong không cần.
+  // Dùng service client để thấy TẤT CẢ assignees (bypass RLS), tránh người bước 2 thấy phiếu chưa qua bước 1.
+  // Chia lô 100 id để URL luôn ngắn dù số phiếu chờ có nhiều đến đâu.
+  const pendingRequestIds: string[] = rows.filter(r => r.status === "pending").map(r => r.id)
+  const currentStepByRequest = new Map<string, number>()
+  if (pendingRequestIds.length > 0) {
+    const serviceSupabase = createServiceClient()
+    const CHUNK_SIZE = 100
+    for (let i = 0; i < pendingRequestIds.length; i += CHUNK_SIZE) {
+      const { data: pendingApprovers, error: stepError } = await serviceSupabase
+        .from("request_assigned_approvers")
+        .select("request_id, display_order")
+        .in("request_id", pendingRequestIds.slice(i, i + CHUNK_SIZE))
+        .eq("status", "pending")
+
+      if (stepError) {
+        console.error("Error loading current approval steps:", stepError)
+        continue
+      }
+
+      warnIfTruncated("listEmployeeRequestsWithMyApprovalStatus (bước hiện tại)", pendingApprovers)
+
+      for (const a of pendingApprovers || []) {
+        const order = a.display_order || 1
+        const prev = currentStepByRequest.get(a.request_id)
+        if (prev === undefined || order < prev) currentStepByRequest.set(a.request_id, order)
+      }
+    }
+  }
+
+  return rows.map(({ my_assignments: _mine, ...r }) => {
     const myStatus = approvalMap.get(r.id)
     const currentStep = currentStepByRequest.get(r.id)
     const myOrder = myDisplayOrderByRequest.get(r.id) ?? 1
