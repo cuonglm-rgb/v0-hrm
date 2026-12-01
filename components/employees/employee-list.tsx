@@ -34,7 +34,8 @@ const statusLabels: Record<string, string> = {
 
 export function EmployeeList({ employees, userRoles, departments = [] }: EmployeeListProps) {
   const [search, setSearch] = useState("")
-  const [statusFilter, setStatusFilter] = useState<string>("all")
+  // Mặc định ẩn nhân viên đã nghỉ việc; chọn "Resigned" / "All Status" để xem lại
+  const [statusFilter, setStatusFilter] = useState<string>("working")
   const [departmentFilter, setDepartmentFilter] = useState<string>("all")
 
   const roleCodes = userRoles.map((ur) => ur.role.code)
@@ -46,7 +47,9 @@ export function EmployeeList({ employees, userRoles, departments = [] }: Employe
       emp.email.toLowerCase().includes(search.toLowerCase()) ||
       emp.employee_code?.toLowerCase().includes(search.toLowerCase())
 
-    const matchesStatus = statusFilter === "all" || emp.status === statusFilter
+    const matchesStatus =
+      statusFilter === "all" ||
+      (statusFilter === "working" ? emp.status !== "resigned" : emp.status === statusFilter)
     const matchesDepartment = departmentFilter === "all" || emp.department_id === departmentFilter
 
     return matchesSearch && matchesStatus && matchesDepartment
@@ -113,6 +116,7 @@ export function EmployeeList({ employees, userRoles, departments = [] }: Employe
                 <SelectValue placeholder="Filter by status" />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="working">Working (Active + Onboarding)</SelectItem>
                 <SelectItem value="all">All Status</SelectItem>
                 <SelectItem value="onboarding">Onboarding</SelectItem>
                 <SelectItem value="active">Active</SelectItem>
