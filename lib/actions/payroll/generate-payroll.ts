@@ -457,6 +457,57 @@ async function processEmployeePayroll(
     }
   }
 
+  // Lấy danh sách ngày lễ và ngày nghỉ công ty
+  const holidays = await listHolidays(year)
+  const holidayDates = new Set(
+    holidays
+      .filter(h => h.holiday_date >= startDate && h.holiday_date <= effectiveEndDate)
+      .map(h => h.holiday_date)
+  )
+  const holidayMap = new Map(
+    holidays
+      .filter(h => h.holiday_date >= startDate && h.holiday_date <= effectiveEndDate)
+      .map(h => [h.holiday_date, h.name])
+  )
+  
+  // Query ngày nghỉ công ty kèm danh sách nhân viên được áp dụng
+  const { data: specialDays } = await supabase
+    .from("special_work_days")
+    .select(`
+      work_date, 
+      is_company_holiday,
+      reason,
+      assigned_employees:special_work_day_employees(employee_id)
+    `)
+    .eq("is_company_holiday", true)
+    .gte("work_date", startDate)
+    .lte("work_date", effectiveEndDate)
+  
+  // Lọc ngày nghỉ công ty áp dụng cho nhân viên này
+  // Quy tắc: Nếu không có assigned_employees -> áp dụng toàn công ty
+  //          Nếu có assigned_employees -> chỉ áp dụng nếu nhân viên nằm trong danh sách
+  const companyHolidayDates = new Set<string>()
+  const companyHolidayMap = new Map<string, string>()
+  
+  for (const s of specialDays || []) {
+    const assignedEmps = s.assigned_employees || []
+    // Nếu không có ai được chọn -> áp dụng toàn công ty
+    if (assignedEmps.length === 0) {
+      companyHolidayDates.add(s.work_date)
+      companyHolidayMap.set(s.work_date, s.reason || "Nghỉ công ty")
+    } else if (assignedEmps.some((ae: any) => ae.employee_id === emp.id)) {
+      // Nếu có danh sách -> kiểm tra nhân viên có trong danh sách không
+      companyHolidayDates.add(s.work_date)
+      companyHolidayMap.set(s.work_date, s.reason || "Nghỉ công ty")
+    }
+  }
+
+  // Ngày làm việc thường của nhân viên (không phải ngày nghỉ theo lịch / lễ / nghỉ công ty):
+  // đi làm vẫn tính công bình thường, phiếu tăng ca chỉ cộng tiền theo giờ — kể cả khi khung giờ
+  // tăng ca trùng giờ hành chính. Chỉ ngày nghỉ/lễ mới đưa vào overtimeDates (không tính công chấm công).
+  const isNormalWorkdayForOT = (dateStr: string): boolean =>
+    !isOffScheduleDay(dateStr) && !holidayDates.has(dateStr) && !companyHolidayDates.has(dateStr)
+
   if (overtimeRequestDates) {
     for (const req of overtimeRequestDates) {
       const reqType = req.request_type as any
@@ -476,12 +527,13 @@ async function processEmployeePayroll(
       }
 
       if (timeSlots.length === 0) {
-        overtimeDates.add(date)
+        if (isNormalWorkdayForOT(date)) overtimeWithinShift.add(date)
+        else overtimeDates.add(date)
         continue
       }
 
       // Kiểm tra tất cả khung giờ: nếu TẤT CẢ đều nằm ngoài ca → overtimeWithinShift
-      // Nếu có bất kỳ khung giờ nào trùng ca → overtimeDates (full day OT)
+      // Nếu có bất kỳ khung giờ nào trùng ca VÀ là ngày nghỉ/lễ → overtimeDates
       let allOutsideShift = true
       for (const slot of timeSlots) {
         const fromMin = parseTime(slot.from_time)
@@ -496,7 +548,7 @@ async function processEmployeePayroll(
         }
       }
 
-      if (allOutsideShift) {
+      if (allOutsideShift || isNormalWorkdayForOT(date)) {
         overtimeWithinShift.add(date)
       } else {
         overtimeDates.add(date)
@@ -649,58 +701,13 @@ async function processEmployeePayroll(
     logger.detail(`→ Tổng consumed_days = ${consumed_days} ngày${consumedDetailPairs.length > 0 ? ` | Chi tiết: ${consumedDetailPairs.join(", ")}` : ""}`)
   }
 
-  // overtimeDates: phiếu tăng ca có khung giờ trùng giờ hành chính (thường là tăng ca ngày nghỉ) — KHÔNG có nghĩa là làm cả ngày
-  // overtimeWithinShift: mọi khung giờ đều nằm ngoài giờ ca (trước ca, sau ca, giờ nghỉ trưa)
+  // overtimeDates: tăng ca ngày nghỉ/lễ có khung giờ trùng giờ hành chính → chấm công ngày đó không tính công
+  // overtimeWithinShift: các ngày tăng ca còn lại (ngày làm việc thường, hoặc chỉ ngoài giờ ca) → công tính bình thường
   // Tiền tăng ca tính theo số giờ thực (calculateOvertimePay), không dựa vào 2 con số này
   logger.log(
-    `📊 Ngày có phiếu tăng ca: ${overtimeDates.size} ngày trùng giờ hành chính${overtimeDates.size > 0 ? ` (${[...overtimeDates].sort().join(", ")})` : ""}, ` +
-      `${overtimeWithinShift.size} ngày chỉ ngoài giờ ca${overtimeWithinShift.size > 0 ? ` (${[...overtimeWithinShift].sort().join(", ")})` : ""} — tiền tăng ca tính theo giờ, xem mục tăng ca`
+    `📊 Ngày có phiếu tăng ca: ${overtimeDates.size} ngày nghỉ/lễ trùng giờ hành chính${overtimeDates.size > 0 ? ` (${[...overtimeDates].sort().join(", ")})` : ""}, ` +
+      `${overtimeWithinShift.size} ngày còn lại (công tính bình thường)${overtimeWithinShift.size > 0 ? ` (${[...overtimeWithinShift].sort().join(", ")})` : ""} — tiền tăng ca tính theo giờ, xem mục tăng ca`
   )
-
-  // Lấy danh sách ngày lễ và ngày nghỉ công ty
-  const holidays = await listHolidays(year)
-  const holidayDates = new Set(
-    holidays
-      .filter(h => h.holiday_date >= startDate && h.holiday_date <= effectiveEndDate)
-      .map(h => h.holiday_date)
-  )
-  const holidayMap = new Map(
-    holidays
-      .filter(h => h.holiday_date >= startDate && h.holiday_date <= effectiveEndDate)
-      .map(h => [h.holiday_date, h.name])
-  )
-  
-  // Query ngày nghỉ công ty kèm danh sách nhân viên được áp dụng
-  const { data: specialDays } = await supabase
-    .from("special_work_days")
-    .select(`
-      work_date, 
-      is_company_holiday,
-      reason,
-      assigned_employees:special_work_day_employees(employee_id)
-    `)
-    .eq("is_company_holiday", true)
-    .gte("work_date", startDate)
-    .lte("work_date", effectiveEndDate)
-  
-  // Lọc ngày nghỉ công ty áp dụng cho nhân viên này
-  // Quy tắc: Nếu không có assigned_employees -> áp dụng toàn công ty
-  //          Nếu có assigned_employees -> chỉ áp dụng nếu nhân viên nằm trong danh sách
-  const companyHolidayDates = new Set<string>()
-  const companyHolidayMap = new Map<string, string>()
-  
-  for (const s of specialDays || []) {
-    const assignedEmps = s.assigned_employees || []
-    // Nếu không có ai được chọn -> áp dụng toàn công ty
-    if (assignedEmps.length === 0) {
-      companyHolidayDates.add(s.work_date)
-      companyHolidayMap.set(s.work_date, s.reason || "Nghỉ công ty")
-    } else if (assignedEmps.some((ae: any) => ae.employee_id === emp.id)) {
-      // Nếu có danh sách -> kiểm tra nhân viên có trong danh sách không
-      companyHolidayDates.add(s.work_date)
-      companyHolidayMap.set(s.work_date, s.reason || "Nghỉ công ty")
-    }
-  }
 
   // Xử lý phiếu nghỉ
   const leaveResult = await processLeaveRequests(
