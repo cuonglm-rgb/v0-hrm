@@ -6,6 +6,34 @@ import type { OTSetting, OvertimeRecordWithRelations, EmployeeOTRateWithRelation
 import { getLastDayOfMonthVN, getNowVN } from "@/lib/utils/date-utils"
 import { lunarToSolarDate } from "@/lib/utils/lunar-calendar"
 import { MAKEUP_CODES } from "@/lib/utils/makeup-utils"
+import { calculateOTHours, timeToMinutes, type MinuteInterval } from "@/lib/utils/overtime-utils"
+
+/** Khung giờ của phiếu tăng ca: ưu tiên request_time_slots, fallback về from_time/to_time */
+function getOTTimeSlots(request: any): { from_time: string; to_time: string }[] {
+  const reqTimeSlots = request.time_slots as any[] | null
+  if (reqTimeSlots && reqTimeSlots.length > 0) {
+    return reqTimeSlots
+      .filter((s) => s.from_time && s.to_time)
+      .map((s) => ({ from_time: s.from_time, to_time: s.to_time }))
+  }
+  if (request.from_time && request.to_time) {
+    return [{ from_time: request.from_time, to_time: request.to_time }]
+  }
+  return []
+}
+
+/** Khung giờ của các phiếu làm bù đã duyệt, theo ngày (để trừ phần trùng khỏi tăng ca) */
+function buildMakeupIntervalsByDate(requests: any[]): Map<string, MinuteInterval[]> {
+  const map = new Map<string, MinuteInterval[]>()
+  for (const req of requests) {
+    if (!(MAKEUP_CODES as readonly string[]).includes(req.request_type?.code)) continue
+    if (!req.request_date || !req.from_time || !req.to_time) continue
+    const intervals = map.get(req.request_date) || []
+    intervals.push({ from: timeToMinutes(req.from_time), to: timeToMinutes(req.to_time) })
+    map.set(req.request_date, intervals)
+  }
+  return map
+}
 
 // =============================================
 // OT CONFIG (Giờ công chuẩn OT)
@@ -794,56 +822,15 @@ export async function calculateOvertimePay(
 
   console.log(`[OT] Found ${overtimeRequests.length} approved OT requests from employee_requests`)
 
-  // Lấy phiếu làm bù đã duyệt để trừ thời gian trùng
-  const makeupRequests = (otRequests || []).filter(
-    (r: any) => (MAKEUP_CODES as readonly string[]).includes(r.request_type?.code)
-  )
-  const makeupIntervalsByDate = new Map<string, { from: number; to: number }[]>()
-  for (const req of makeupRequests) {
-    if (!req.request_date || !req.from_time || !req.to_time) continue
-    const [fH, fM] = req.from_time.split(":").map(Number)
-    const [tH, tM] = req.to_time.split(":").map(Number)
-    const intervals = makeupIntervalsByDate.get(req.request_date) || []
-    intervals.push({ from: fH * 60 + fM, to: tH * 60 + tM })
-    makeupIntervalsByDate.set(req.request_date, intervals)
-  }
+  const makeupIntervalsByDate = buildMakeupIntervalsByDate(otRequests || [])
 
   // Xử lý phiếu từ employee_requests
   for (const request of overtimeRequests) {
-    // Lấy danh sách khung giờ (ưu tiên request_time_slots, fallback về from_time/to_time)
-    const reqTimeSlots = (request as any).time_slots as any[] | null
-    const timeSlots: { from_time: string; to_time: string }[] = []
-    
-    if (reqTimeSlots && reqTimeSlots.length > 0) {
-      for (const slot of reqTimeSlots) {
-        if (slot.from_time && slot.to_time) {
-          timeSlots.push({ from_time: slot.from_time, to_time: slot.to_time })
-        }
-      }
-    } else if (request.from_time && request.to_time) {
-      timeSlots.push({ from_time: request.from_time, to_time: request.to_time })
-    }
-
-    // Tính tổng số giờ từ tất cả khung giờ, trừ thời gian trùng với làm bù
-    const dateMakeupIntervals = makeupIntervalsByDate.get(request.request_date) || []
-    let hours = 0
-    for (const slot of timeSlots) {
-      const [fromH, fromM] = slot.from_time.split(":").map(Number)
-      const [toH, toM] = slot.to_time.split(":").map(Number)
-      let slotFrom = fromH * 60 + fromM
-      let slotTo = toH * 60 + toM
-      if (slotTo < slotFrom) slotTo += 24 * 60
-
-      let slotMinutes = slotTo - slotFrom
-      for (const mi of dateMakeupIntervals) {
-        const overlapStart = Math.max(slotFrom, mi.from)
-        const overlapEnd = Math.min(slotTo, mi.to)
-        if (overlapEnd > overlapStart) {
-          slotMinutes -= (overlapEnd - overlapStart)
-        }
-      }
-      hours += Math.max(0, slotMinutes) / 60
-    }
+    // Trừ giờ trưa 12:00-13:30 và thời gian trùng với làm bù (xem lib/utils/overtime-utils.ts)
+    const hours = calculateOTHours(
+      getOTTimeSlots(request),
+      makeupIntervalsByDate.get(request.request_date) || []
+    )
 
     if (hours <= 0) continue
 
@@ -970,30 +957,14 @@ export async function getOTBreakdownForPayroll(
     (r: any) => r.request_type?.code === "overtime"
   )
 
-  for (const request of overtimeRequests) {
-    // Lấy danh sách khung giờ (ưu tiên request_time_slots, fallback về from_time/to_time)
-    const reqTimeSlots = (request as any).time_slots as any[] | null
-    const timeSlots: { from_time: string; to_time: string }[] = []
-    
-    if (reqTimeSlots && reqTimeSlots.length > 0) {
-      for (const slot of reqTimeSlots) {
-        if (slot.from_time && slot.to_time) {
-          timeSlots.push({ from_time: slot.from_time, to_time: slot.to_time })
-        }
-      }
-    } else if (request.from_time && request.to_time) {
-      timeSlots.push({ from_time: request.from_time, to_time: request.to_time })
-    }
+  // Phải tính giống hệt calculateOvertimePay, nếu không hộp chi tiết lệch với số tiền trên bảng lương
+  const makeupIntervalsByDate = buildMakeupIntervalsByDate(otRequests || [])
 
-    // Tính tổng số giờ từ tất cả khung giờ
-    let hours = 0
-    for (const slot of timeSlots) {
-      const [fromH, fromM] = slot.from_time.split(":").map(Number)
-      const [toH, toM] = slot.to_time.split(":").map(Number)
-      let slotHours = (toH * 60 + toM - fromH * 60 - fromM) / 60
-      if (slotHours < 0) slotHours += 24
-      hours += slotHours
-    }
+  for (const request of overtimeRequests) {
+    const hours = calculateOTHours(
+      getOTTimeSlots(request),
+      makeupIntervalsByDate.get(request.request_date) || []
+    )
 
     if (hours <= 0) continue
 
