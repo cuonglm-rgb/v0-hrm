@@ -53,7 +53,7 @@ Công chuẩn: 24 ngày (31 ngày - 5 CN - 2 T7)
    - Half days: 1 ngày (= 0.5 ngày công)
    - Tổng: 18.5 ngày
 📊 Consumed deficit: 0 ngày
-📊 OT full day: 0 ngày, OT trong ca: 0 ngày
+📊 Ngày có phiếu tăng ca: 0 ngày trùng giờ hành chính, 0 ngày chỉ ngoài giờ ca — tiền tăng ca tính theo giờ, xem mục tăng ca
 
 🎉 Ngày lễ trong tháng: 13 ngày
   - 2026-03-01: Tết Nguyên Đán

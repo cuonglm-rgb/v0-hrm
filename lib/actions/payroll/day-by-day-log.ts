@@ -317,9 +317,9 @@ export function buildDayByDayLog(params: DayLogParams): string[] {
         lines.push(`${INDENT}➕ OT ${ot.hours}h ×${ot.multiplier} (${ot.otType}) = +${ot.amount.toLocaleString()}đ`)
       }
     } else if (isOTFull) {
-      lines.push(`${INDENT}➕ OT full day`)
+      lines.push(`${INDENT}➕ Tăng ca (trùng giờ hành chính)`)
     } else if (isOTShift) {
-      lines.push(`${INDENT}➕ OT trong ca`)
+      lines.push(`${INDENT}➕ Tăng ca (ngoài giờ ca)`)
     }
 
     // All requests/tickets on this day

@@ -649,7 +649,13 @@ async function processEmployeePayroll(
     logger.detail(`→ Tổng consumed_days = ${consumed_days} ngày${consumedDetailPairs.length > 0 ? ` | Chi tiết: ${consumedDetailPairs.join(", ")}` : ""}`)
   }
 
-  logger.log(`📊 OT full day: ${overtimeDates.size} ngày, OT trong ca: ${overtimeWithinShift.size} ngày`)
+  // overtimeDates: phiếu tăng ca có khung giờ trùng giờ hành chính (thường là tăng ca ngày nghỉ) — KHÔNG có nghĩa là làm cả ngày
+  // overtimeWithinShift: mọi khung giờ đều nằm ngoài giờ ca (trước ca, sau ca, giờ nghỉ trưa)
+  // Tiền tăng ca tính theo số giờ thực (calculateOvertimePay), không dựa vào 2 con số này
+  logger.log(
+    `📊 Ngày có phiếu tăng ca: ${overtimeDates.size} ngày trùng giờ hành chính${overtimeDates.size > 0 ? ` (${[...overtimeDates].sort().join(", ")})` : ""}, ` +
+      `${overtimeWithinShift.size} ngày chỉ ngoài giờ ca${overtimeWithinShift.size > 0 ? ` (${[...overtimeWithinShift].sort().join(", ")})` : ""} — tiền tăng ca tính theo giờ, xem mục tăng ca`
+  )
 
   // Lấy danh sách ngày lễ và ngày nghỉ công ty
   const holidays = await listHolidays(year)
