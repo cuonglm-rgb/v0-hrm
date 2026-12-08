@@ -730,41 +730,13 @@ export async function createEmployeeRequest(input: {
   }
 
   if (requestType && (requestType.deduct_leave_balance || requestType.code.includes("annual"))) {
-    const { data: empData } = await supabase.from("employees").select("official_date").eq("id", employee.id).single()
-
-    // Calculate requested days
-    // Note: If requires_time is true, logic might differ, but calculateLeaveDays handles it if we pass times.
-    const requestedDays = calculateLeaveDays(
-      input.from_date || null,
-      input.to_date || null,
-      input.from_time,
-      input.to_time
-    )
-
-    const currentYear = new Date().getFullYear()
-
-    // We need getAnnualLeaveUsage. It is defined in this file.
-    // However, it is an async function.
-    const usedDays = await getAnnualLeaveUsage(employee.id, currentYear)
-
-    // Calculate balance
-    // Note: calculateAvailableBalance expects usedDays to subtract from total to give remaining.
-    // But here we want the entitlement data to check logic.
-    const { availableToUse } = calculateAvailableBalance(
-      empData?.official_date || null,
-      0, // Pass 0 as usedDays to get the full accrued amount so far
-      new Date()
-    )
-
-    // Real remaining = (Accrued Limit) - (Actually Used)
-    const remaining = availableToUse - usedDays
-
-    if (requestedDays > remaining) {
-      return {
-        success: false,
-        error: `Số dư phép không đủ. Bạn đã dùng ${usedDays}/${availableToUse} ngày phép được cộng đến tháng này, còn ${Math.max(0, remaining)} ngày, yêu cầu ${requestedDays} ngày.`,
-      }
-    }
+    const balanceError = await checkLeaveBalance(supabase, employee.id, {
+      from_date: input.from_date || null,
+      to_date: input.to_date || null,
+      from_time: input.from_time || null,
+      to_time: input.to_time || null,
+    })
+    if (balanceError) return { success: false, error: balanceError }
 
     // Validate ngày nghỉ phép không được trùng với ngày nghỉ của nhân viên
     if (input.from_date && input.to_date) {
@@ -1963,7 +1935,7 @@ export async function updateEmployeeRequest(
   // Lấy thông tin phiếu hiện tại
   const { data: currentRequest } = await supabase
     .from("employee_requests")
-    .select("employee_id, status, request_type_id")
+    .select("employee_id, status, request_type_id, from_date, to_date, from_time, to_time")
     .eq("id", id)
     .single()
 
@@ -2131,8 +2103,39 @@ export async function updateEmployeeRequest(
         }).join(", ")
         return { 
           success: false, 
-          error: `Không thể nghỉ phép vào ngày nghỉ của bạn: ${offDaysStr}. Vui lòng chọn ngày làm việc.` 
+          error: `Không thể nghỉ phép vào ngày nghỉ của bạn: ${offDaysStr}. Vui lòng chọn ngày làm việc.`
         }
+      }
+    }
+  }
+
+  // Kiểm tra số dư phép khi sửa phiếu nghỉ phép (vd đổi nửa ngày → cả ngày, kéo dài khoảng ngày).
+  // Không tính chính phiếu đang sửa; trường không gửi lên thì giữ giá trị hiện tại.
+  {
+    const { data: leaveType } = await supabase
+      .from("request_types")
+      .select("code, deduct_leave_balance")
+      .eq("id", currentRequest.request_type_id)
+      .single()
+
+    if (leaveType && (leaveType.deduct_leave_balance || leaveType.code.includes("annual"))) {
+      const pick = (v: string | undefined, cur: string | null) => (v !== undefined ? v || null : cur)
+      const next = {
+        from_date: pick(input.from_date, currentRequest.from_date),
+        to_date: pick(input.to_date, currentRequest.to_date),
+        from_time: pick(input.from_time, currentRequest.from_time),
+        to_time: pick(input.to_time, currentRequest.to_time),
+      }
+      // Chỉ sửa nội dung khác (lý do, trường tùy chỉnh...) → không kiểm tra lại số dư
+      const sameTime = (a: string | null, b: string | null) => (a || "").slice(0, 5) === (b || "").slice(0, 5)
+      const changed =
+        next.from_date !== currentRequest.from_date ||
+        next.to_date !== currentRequest.to_date ||
+        !sameTime(next.from_time, currentRequest.from_time) ||
+        !sameTime(next.to_time, currentRequest.to_time)
+      if (changed) {
+        const balanceError = await checkLeaveBalance(supabase, currentRequest.employee_id, next, id)
+        if (balanceError) return { success: false, error: balanceError }
       }
     }
   }
@@ -3045,7 +3048,100 @@ export async function getRequestAssignedApprovers(requestId: string) {
 
 
 
-export async function getAnnualLeaveUsage(employeeId: string, year: number) {
+/**
+ * Kiểm tra số dư phép khi tạo/sửa phiếu nghỉ phép.
+ * Tính cả phiếu ĐANG CHỜ DUYỆT: nếu chỉ đếm phiếu đã duyệt, nhân viên có thể tạo liên tiếp nhiều phiếu
+ * khi các phiếu trước chưa được duyệt, mỗi phiếu đều lọt qua kiểm tra rồi được duyệt cùng lúc → vượt quỹ phép.
+ * Trả về thông báo lỗi nếu không đủ phép, null nếu hợp lệ.
+ */
+async function checkLeaveBalance(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  employeeId: string,
+  requested: { from_date: string | null; to_date: string | null; from_time: string | null; to_time: string | null },
+  excludeRequestId?: string
+): Promise<string | null> {
+  const { data: empData } = await supabase.from("employees").select("official_date").eq("id", employeeId).single()
+
+  const requestedDays = calculateLeaveDays(requested.from_date, requested.to_date, requested.from_time, requested.to_time)
+  const currentYear = new Date().getFullYear()
+
+  const [approvedDays, approvedAndPendingDays] = await Promise.all([
+    getAnnualLeaveUsage(employeeId, currentYear, { excludeRequestId }),
+    getAnnualLeaveUsage(employeeId, currentYear, { includePending: true, excludeRequestId }),
+  ])
+  const pendingDays = approvedAndPendingDays - approvedDays
+
+  // Số phép được dùng tính đến tháng này (đã áp dụng quy tắc 5 tháng đầu)
+  const { availableToUse } = calculateAvailableBalance(empData?.official_date || null, 0, new Date())
+  const remaining = availableToUse - approvedAndPendingDays
+
+  if (requestedDays <= remaining) return null
+
+  const { data: unpaidType } = await supabase.from("request_types").select("name").eq("code", "unpaid_leave").maybeSingle()
+  const unpaidName = unpaidType?.name || "Nghỉ không phép"
+
+  const lines: string[] = [
+    `Số dư phép không đủ: còn ${Math.max(0, remaining)} ngày, phiếu này cần ${requestedDays} ngày.`,
+    `(${availableToUse} ngày phép được dùng đến tháng này − ${approvedDays} ngày đã duyệt${pendingDays > 0 ? ` − ${pendingDays} ngày đang chờ duyệt` : ""})`,
+  ]
+
+  if (pendingDays > 0) {
+    // Liệt kê phiếu đang chờ duyệt để nhân viên biết phép đang bị "giữ chỗ" bởi phiếu nào
+    const pending = await getPendingAnnualLeaveRequests(supabase, employeeId, currentYear, excludeRequestId)
+    const fmt = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`
+    const pendingDesc = pending
+      .map((r) => {
+        const to = r.to_date || r.from_date
+        const days = calculateLeaveDays(r.from_date, to, r.from_time, r.to_time)
+        const range = to !== r.from_date ? `${fmt(r.from_date)}–${fmt(to)}` : fmt(r.from_date)
+        return days === 0.5 ? `${range} (nửa ngày)` : days > 1 ? `${range} (${days} ngày)` : range
+      })
+      .join(", ")
+    lines.push(
+      `Bạn đang có phiếu nghỉ phép chờ duyệt: ${pendingDesc}. Số phép này đã được giữ cho các phiếu đó.`,
+      `Muốn dùng phép cho phiếu này, hãy hủy bớt phiếu đang chờ duyệt ở trên, hoặc tạo phiếu "${unpaidName}" thay thế.`
+    )
+  } else {
+    lines.push(`Vui lòng tạo phiếu "${unpaidName}" cho những ngày vượt quá số phép còn lại.`)
+  }
+  return lines.join("\n")
+}
+
+/** Phiếu nghỉ phép năm đang chờ duyệt trong năm (không gồm phiếu đang sửa), sắp theo ngày. */
+async function getPendingAnnualLeaveRequests(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  employeeId: string,
+  year: number,
+  excludeRequestId?: string
+): Promise<{ from_date: string; to_date: string | null; from_time: string | null; to_time: string | null }[]> {
+  const { data: typeData } = await supabase.from("request_types").select("id").ilike("code", "%annual%").limit(1).single()
+  if (!typeData) return []
+
+  let query = supabase
+    .from("employee_requests")
+    .select("id, from_date, to_date, from_time, to_time")
+    .eq("employee_id", employeeId)
+    .eq("request_type_id", typeData.id)
+    .eq("status", "pending")
+    .gte("from_date", `${year}-01-01`)
+    .lte("from_date", `${year}-12-31`)
+    .order("from_date")
+  if (excludeRequestId) query = query.neq("id", excludeRequestId)
+
+  const { data } = await query
+  return (data || []).filter((r) => !!r.from_date) as { from_date: string; to_date: string | null; from_time: string | null; to_time: string | null }[]
+}
+
+/**
+ * Tổng số ngày phép năm đã dùng trong năm.
+ * Mặc định chỉ đếm phiếu đã duyệt (dùng để hiển thị). includePending: đếm thêm phiếu đang chờ duyệt
+ * (dùng khi kiểm tra số dư lúc tạo/sửa phiếu). excludeRequestId: bỏ qua phiếu đang được sửa.
+ */
+export async function getAnnualLeaveUsage(
+  employeeId: string,
+  year: number,
+  options?: { includePending?: boolean; excludeRequestId?: string }
+) {
   const supabase = await createClient()
 
   const { data: typeData } = await supabase
@@ -3062,14 +3158,17 @@ export async function getAnnualLeaveUsage(employeeId: string, year: number) {
   const startDate = `${year}-01-01`
   const endDate = `${year}-12-31`
 
-  const { data: requests } = await supabase
+  let query = supabase
     .from("employee_requests")
     .select("*")
     .eq("employee_id", employeeId)
     .eq("request_type_id", requestTypeId)
-    .eq("status", "approved")
+    .in("status", options?.includePending ? ["approved", "pending"] : ["approved"])
     .gte("from_date", startDate)
     .lte("from_date", endDate)
+  if (options?.excludeRequestId) query = query.neq("id", options.excludeRequestId)
+
+  const { data: requests } = await query
 
   if (!requests) return 0
 

@@ -1203,7 +1203,7 @@ export function LeaveRequestPanel({ requestTypes, employeeRequests }: LeaveReque
                   </div>
                 )}
 
-                {error && <p className="text-sm text-destructive">{error}</p>}
+                {error && <p className="text-sm text-destructive whitespace-pre-line">{error}</p>}
               </div>
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => { setSelectedType(null); setEditingRequest(null); setEditPolicy(null) }}>Quay lại</Button>
