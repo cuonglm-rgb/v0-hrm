@@ -4,6 +4,8 @@ import { createClient } from "@/lib/supabase/server"
 import { revalidatePath } from "next/cache"
 import * as XLSX from "xlsx"
 import { createVNTimestamp } from "@/lib/utils/date-utils"
+import { getShiftTimesForDate } from "@/lib/utils/shift-utils"
+import type { WorkShift } from "@/lib/types/database"
 import {
   parseAttendanceSheet,
   type AttendanceGroup,
@@ -16,11 +18,6 @@ interface ImportResult {
   imported: number
   skipped: number
   errors: string[]
-}
-
-interface ShiftInfo {
-  startTime: string
-  endTime: string
 }
 
 /**
@@ -59,17 +56,9 @@ export async function importAttendanceGroups(groups: AttendanceGroup[]): Promise
     // Lấy danh sách ca làm việc
     const { data: shifts } = await supabase
       .from("work_shifts")
-      .select("id, start_time, end_time")
+      .select("*")
 
-    const shiftMap = new Map<string, ShiftInfo>(
-      shifts?.map((s) => [
-        s.id,
-        {
-          startTime: s.start_time?.slice(0, 5) || "08:00",
-          endTime: s.end_time?.slice(0, 5) || "17:00",
-        },
-      ]) || []
-    )
+    const shiftMap = new Map<string, WorkShift>(shifts?.map((s) => [s.id, s]) || [])
 
     // Phase 1: Map group -> employee id, áp dụng luật giờ vào/ra theo ca làm việc
     // Xử lý đặc biệt: nếu chỉ có 1 lần chấm công và giờ >= giờ tan ca → đó là check-out
@@ -91,10 +80,10 @@ export async function importAttendanceGroups(groups: AttendanceGroup[]): Promise
         continue
       }
 
-      // Lấy thông tin ca làm việc của nhân viên
+      // Lấy giờ tan ca của nhân viên tại ngày chấm công (ca hết hiệu lực → ca gốc)
       const shiftId = employeeShiftMap.get(employeeId)
-      const shiftInfo = shiftId ? shiftMap.get(shiftId) : null
-      const shiftEndTime = shiftInfo?.endTime || "17:00"
+      const shift = shiftId ? shiftMap.get(shiftId) : null
+      const shiftEndTime = getShiftTimesForDate(shift, group.date).endTime
 
       const earliestCheckIn = group.checkIn
       const latestCheckOut = group.checkOut

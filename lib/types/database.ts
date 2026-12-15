@@ -85,6 +85,10 @@ export interface WorkShift {
   break_minutes: number
   // Ca chỉ cần chấm công 1 lần/ngày: không bắt buộc check-out
   single_check_per_day?: boolean
+  // Thời hạn hiệu lực (YYYY-MM-DD, tính cả 2 đầu). null = không giới hạn.
+  // Ngoài thời hạn → tính theo ca gốc 08:00-17:00 (xem lib/utils/shift-utils.ts)
+  effective_from?: string | null
+  effective_to?: string | null
   created_at: string
 }
 

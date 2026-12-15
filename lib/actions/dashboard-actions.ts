@@ -4,6 +4,8 @@ import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { getTodayVN, getTimePartsVN, toDateStringVN } from "@/lib/utils/date-utils"
 import { getAnnualLeaveUsage } from "@/lib/actions/request-type-actions"
 import { calculateAvailableBalance } from "@/lib/utils/leave-utils"
+import { getShiftTimesForDate } from "@/lib/utils/shift-utils"
+import type { WorkShift } from "@/lib/types/database"
 import { resolveScheduleScope, type ScheduleScope } from "@/lib/utils/dashboard-scope"
 
 // Xác định phạm vi xem "Lịch làm việc" của user hiện tại (tự phân quyền, không tin tham số client)
@@ -149,10 +151,8 @@ export async function getWorkScheduleSummary(dateStr: string): Promise<WorkSched
   }
 
   // Chấm công trong ngày
-  const { data: shifts } = await supabase.from("work_shifts").select("id, start_time")
-  const shiftStartMap = new Map<string, string>(
-    (shifts || []).map((s: any) => [s.id, (s.start_time || "08:00").slice(0, 5)])
-  )
+  const { data: shifts } = await supabase.from("work_shifts").select("*")
+  const shiftMap = new Map<string, WorkShift>((shifts || []).map((s: any) => [s.id, s]))
 
   const { data: logs } = await supabase
     .from("attendance_logs")
@@ -166,10 +166,9 @@ export async function getWorkScheduleSummary(dateStr: string): Promise<WorkSched
     if (!log.check_in || !empMap.has(log.employee_id)) continue
     presentIds.add(log.employee_id)
     const emp = empMap.get(log.employee_id)!
-    const startStr = shiftStartMap.get(emp.shift_id || "") || "08:00"
-    const [sh, sm] = startStr.split(":").map(Number)
+    const { shiftStartMin } = getShiftTimesForDate(shiftMap.get(emp.shift_id || ""), dateStr)
     const { hours, minutes } = getTimePartsVN(log.check_in)
-    if (hours * 60 + minutes > sh * 60 + sm) lateIds.add(log.employee_id)
+    if (hours * 60 + minutes > shiftStartMin) lateIds.add(log.employee_id)
   }
 
   // Vắng mặt: chỉ tính cho ngày làm việc (T2-T6, không phải ngày lễ) để tránh
@@ -469,10 +468,8 @@ export async function getWorkScheduleRange(fromStr: string, toStr: string): Prom
   const activeEmployees = employees || []
   const empMap = new Map(activeEmployees.map((e) => [e.id, e]))
 
-  const { data: shifts } = await supabase.from("work_shifts").select("id, start_time")
-  const shiftStartMap = new Map<string, string>(
-    (shifts || []).map((s: any) => [s.id, (s.start_time || "08:00").slice(0, 5)])
-  )
+  const { data: shifts } = await supabase.from("work_shifts").select("*")
+  const shiftMap = new Map<string, WorkShift>((shifts || []).map((s: any) => [s.id, s]))
 
   const rangeDates = eachDate(fromStr, toStr)
   const rangeDateSet = new Set(rangeDates)
@@ -528,10 +525,9 @@ export async function getWorkScheduleRange(fromStr: string, toStr: string): Prom
       if (!presentByDay.has(day)) presentByDay.set(day, new Set())
       presentByDay.get(day)!.add(log.employee_id)
       const emp = empMap.get(log.employee_id)!
-      const startStr = shiftStartMap.get(emp.shift_id || "") || "08:00"
-      const [sh, sm] = startStr.split(":").map(Number)
+      const { shiftStartMin } = getShiftTimesForDate(shiftMap.get(emp.shift_id || ""), day)
       const { hours, minutes } = getTimePartsVN(log.check_in)
-      if (hours * 60 + minutes > sh * 60 + sm) lateSet.add(log.employee_id)
+      if (hours * 60 + minutes > shiftStartMin) lateSet.add(log.employee_id)
     }
   }
 

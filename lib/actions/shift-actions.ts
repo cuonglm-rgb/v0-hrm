@@ -3,6 +3,7 @@
 import { createClient } from "@/lib/supabase/server"
 import { revalidatePath } from "next/cache"
 import type { WorkShift } from "@/lib/types/database"
+import { validateShiftEffectiveRange } from "@/lib/utils/shift-utils"
 
 export async function listWorkShifts(): Promise<WorkShift[]> {
   const supabase = await createClient()
@@ -50,7 +51,12 @@ export async function createWorkShift(input: {
   break_end?: string
   break_minutes?: number
   single_check_per_day?: boolean
+  effective_from?: string | null
+  effective_to?: string | null
 }) {
+  const rangeError = validateShiftEffectiveRange(input.effective_from || null, input.effective_to || null)
+  if (rangeError) return { success: false, error: rangeError }
+
   const supabase = await createClient()
 
   const { error } = await supabase.from("work_shifts").insert({
@@ -61,6 +67,8 @@ export async function createWorkShift(input: {
     break_end: input.break_end || null,
     break_minutes: input.break_minutes || 0,
     single_check_per_day: input.single_check_per_day === true,
+    effective_from: input.effective_from || null,
+    effective_to: input.effective_to || null,
   })
 
   if (error) {
@@ -82,8 +90,13 @@ export async function updateWorkShift(
     break_end?: string | null
     break_minutes?: number
     single_check_per_day?: boolean
+    effective_from?: string | null
+    effective_to?: string | null
   }
 ) {
+  const rangeError = validateShiftEffectiveRange(input.effective_from || null, input.effective_to || null)
+  if (rangeError) return { success: false, error: rangeError }
+
   const supabase = await createClient()
 
   const { error } = await supabase.from("work_shifts").update(input).eq("id", id)

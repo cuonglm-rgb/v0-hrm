@@ -38,6 +38,8 @@ import type { SpecialWorkDayWithEmployees } from "@/lib/types/database"
 import type { SaturdaySchedule } from "@/lib/actions/saturday-schedule-actions"
 import { Users, Check, ChevronsUpDown, FileSpreadsheet, Download, Upload, CheckCircle, XCircle, Loader2 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { getTodayVN } from "@/lib/utils/date-utils"
+import { resolveShiftForDate } from "@/lib/utils/shift-utils"
 
 interface EmployeeWithShift extends Employee {
   shift?: WorkShift | null
@@ -207,6 +209,9 @@ export function AttendanceManagementView({
   const initialLeaveRequests = useMemo(() => {
     return leaveRequests.filter((req) => req.employee_id === selectedEmployeeId)
   }, [leaveRequests, selectedEmployeeId])
+
+  // Ca áp dụng hôm nay (ca được gán hết hiệu lực → ca gốc)
+  const selectedShift = resolveShiftForDate(selectedEmployee?.shift, getTodayVN())
 
   // Dữ liệu đầy đủ được nạp theo đúng nhân viên đang chọn (không dính giới hạn số dòng).
   const [scopedAttendanceLogs, setScopedAttendanceLogs] = useState<AttendanceLog[] | null>(null)
@@ -465,13 +470,13 @@ export function AttendanceManagementView({
                   <span className="text-muted-foreground">Họ tên:</span>
                   <span className="ml-2 font-medium">{selectedEmployee.full_name}</span>
                 </div>
-                {selectedEmployee.shift && (
+                {selectedShift && (
                   <div className="col-span-2">
                     <span className="text-muted-foreground">Ca làm:</span>
                     <span className="ml-2 font-medium">
-                      {selectedEmployee.shift.name} (Ca {selectedEmployee.shift.start_time?.slice(0, 5)} - {selectedEmployee.shift.end_time?.slice(0, 5)}
-                      {selectedEmployee.shift.break_start && selectedEmployee.shift.break_end && (
-                        <>; Nghỉ: {selectedEmployee.shift.break_start.slice(0, 5)} - {selectedEmployee.shift.break_end.slice(0, 5)}</>
+                      {selectedShift.name} (Ca {selectedShift.start_time?.slice(0, 5)} - {selectedShift.end_time?.slice(0, 5)}
+                      {selectedShift.break_start && selectedShift.break_end && (
+                        <>; Nghỉ: {selectedShift.break_start.slice(0, 5)} - {selectedShift.break_end.slice(0, 5)}</>
                       )})
                     </span>
                   </div>

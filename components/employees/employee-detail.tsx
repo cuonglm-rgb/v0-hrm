@@ -22,6 +22,8 @@ import type { EmployeeWithRelations, Department, Position, Role, RoleCode, Emplo
 import Link from "next/link"
 import { useMemo } from "react"
 import { calculateAvailableBalance } from "@/lib/utils/leave-utils"
+import { getTodayVN } from "@/lib/utils/date-utils"
+import { formatShiftEffectiveRange, resolveShiftForDate } from "@/lib/utils/shift-utils"
 
 interface EmployeeDetailProps {
   employee: EmployeeWithRelations
@@ -61,6 +63,8 @@ export function EmployeeDetail({
 }: EmployeeDetailProps & { leaveUsage?: number }) {
   const router = useRouter()
   const [saving, setSaving] = useState(false)
+  // Ca thực tế áp dụng hôm nay (ca được gán hết hiệu lực → ca gốc)
+  const currentShift = resolveShiftForDate(employee.shift, getTodayVN())
 
   const [formData, setFormData] = useState({
     full_name: employee.full_name,
@@ -352,6 +356,7 @@ export function EmployeeDetail({
                         {shifts.map((shift) => (
                           <SelectItem key={shift.id} value={shift.id}>
                             {shift.name} ({shift.start_time?.slice(0, 5)} - {shift.end_time?.slice(0, 5)})
+                            {(shift.effective_from || shift.effective_to) && ` · ${formatShiftEffectiveRange(shift)}`}
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -452,24 +457,31 @@ export function EmployeeDetail({
                 </div>
 
                 {/* Hiển thị thông tin ca làm hiện tại */}
-                {employee.shift && (
+                {currentShift && employee.shift && (
                   <div className="p-4 bg-blue-50 rounded-lg border border-blue-200">
                     <h4 className="font-medium text-blue-800 flex items-center gap-2 mb-2">
                       <Clock className="h-4 w-4" />
-                      Ca làm hiện tại: {employee.shift.name}
+                      Ca làm hiện tại: {currentShift.name}
                     </h4>
                     <div className="grid grid-cols-2 gap-4 text-sm">
                       <div>
                         <span className="text-blue-600">Giờ làm:</span>{" "}
-                        <span className="font-mono">{employee.shift.start_time?.slice(0, 5)} - {employee.shift.end_time?.slice(0, 5)}</span>
+                        <span className="font-mono">{currentShift.start_time?.slice(0, 5)} - {currentShift.end_time?.slice(0, 5)}</span>
                       </div>
-                      {employee.shift.break_start && employee.shift.break_end && (
+                      {currentShift.break_start && currentShift.break_end && (
                         <div>
                           <span className="text-blue-600">Nghỉ trưa:</span>{" "}
-                          <span className="font-mono">{employee.shift.break_start?.slice(0, 5)} - {employee.shift.break_end?.slice(0, 5)}</span>
+                          <span className="font-mono">{currentShift.break_start?.slice(0, 5)} - {currentShift.break_end?.slice(0, 5)}</span>
                         </div>
                       )}
                     </div>
+                    {(employee.shift.effective_from || employee.shift.effective_to) && (
+                      <p className="mt-2 text-sm text-blue-800">
+                        {currentShift.id === employee.shift.id
+                          ? `Hiệu lực: ${formatShiftEffectiveRange(employee.shift)}`
+                          : `Ca được gán "${employee.shift.name}" (${formatShiftEffectiveRange(employee.shift)}) không có hiệu lực hôm nay nên áp dụng ca gốc`}
+                      </p>
+                    )}
                   </div>
                 )}
               </TabsContent>

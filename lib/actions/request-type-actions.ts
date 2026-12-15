@@ -11,6 +11,7 @@ import { isMakeupRequestType, isEmployeeOffDay, isSameMonth, LINKED_DEFICIT_DATE
 import { getSaturdayDefaultConfig } from "@/lib/actions/work-schedule-settings-actions"
 import { getEmployeeViolations } from "./payroll/violations"
 import type { ShiftInfo } from "./payroll/types"
+import { resolveShiftForDate } from "@/lib/utils/shift-utils"
 import { differenceInDays, parseISO, startOfDay } from "date-fns"
 import { getCurrentSequentialStep, isApproverAtCurrentStep, getSatisfiedStepsWithPending } from "@/lib/utils/approval-utils"
 
@@ -864,19 +865,20 @@ export async function createEmployeeRequest(input: {
       const endDate = deficitDates.reduce((a, b) => (a > b ? a : b))
       const { data: empWithShift } = await supabase.from("employees").select("shift_id").eq("id", employee.id).single()
       const shiftId = (empWithShift as any)?.shift_id
-      let shiftInfo: ShiftInfo = { startTime: "08:00", endTime: "17:00", breakStart: null, breakEnd: null }
-      if (shiftId) {
-        const { data: shiftRow } = await supabase.from("work_shifts").select("start_time, end_time, break_start, break_end").eq("id", shiftId).single()
-        if (shiftRow) {
-          shiftInfo = {
-            startTime: (shiftRow as any).start_time?.slice(0, 5) || "08:00",
-            endTime: (shiftRow as any).end_time?.slice(0, 5) || "17:00",
-            breakStart: (shiftRow as any).break_start?.slice(0, 5) || null,
-            breakEnd: (shiftRow as any).break_end?.slice(0, 5) || null,
-          }
+      const { data: shiftRow } = shiftId
+        ? await supabase.from("work_shifts").select("*").eq("id", shiftId).single()
+        : { data: null }
+      // Giờ ca theo từng ngày: ngày ngoài thời hạn hiệu lực của ca tính theo ca gốc
+      const getShiftInfo = (dateStr: string): ShiftInfo => {
+        const shift = resolveShiftForDate(shiftRow, dateStr)
+        return {
+          startTime: shift?.start_time?.slice(0, 5) || "08:00",
+          endTime: shift?.end_time?.slice(0, 5) || "17:00",
+          breakStart: shift?.break_start?.slice(0, 5) || null,
+          breakEnd: shift?.break_end?.slice(0, 5) || null,
         }
       }
-      const violations = await getEmployeeViolations(supabase, employee.id, startDate, endDate, shiftInfo)
+      const violations = await getEmployeeViolations(supabase, employee.id, startDate, endDate, getShiftInfo)
       const deficitAmountByDate: Record<string, number> = {}
       for (const v of violations) {
         if (v.isAbsent) deficitAmountByDate[v.date] = 1
@@ -892,18 +894,16 @@ export async function createEmployeeRequest(input: {
         const [h, m] = t.split(":").map(Number)
         return h * 60 + m
       }
-      if (shiftInfo.breakStart && shiftInfo.breakEnd) {
-        const shiftStartMin = parseHM(shiftInfo.startTime)
-        const breakStartMin = parseHM(shiftInfo.breakStart)
-        const morningDurationMin = breakStartMin - shiftStartMin
-        for (const v of violations) {
-          if (deficitAmountByDate[v.date]) continue // đã có deficit (vắng/half-day sáng)
-          const workedFullAfternoon =
-            v.hasCheckIn && v.hasCheckOut && !v.forgotCheckIn && !v.forgotCheckOut && v.earlyMinutes === 0
-          const missedWholeMorning = morningDurationMin > 0 && v.lateMinutes >= morningDurationMin
-          if (workedFullAfternoon && missedWholeMorning) {
-            deficitAmountByDate[v.date] = 0.5
-          }
+      for (const v of violations) {
+        if (deficitAmountByDate[v.date]) continue // đã có deficit (vắng/half-day sáng)
+        const dayShift = getShiftInfo(v.date)
+        if (!dayShift.breakStart || !dayShift.breakEnd) continue
+        const morningDurationMin = parseHM(dayShift.breakStart) - parseHM(dayShift.startTime)
+        const workedFullAfternoon =
+          v.hasCheckIn && v.hasCheckOut && !v.forgotCheckIn && !v.forgotCheckOut && v.earlyMinutes === 0
+        const missedWholeMorning = morningDurationMin > 0 && v.lateMinutes >= morningDurationMin
+        if (workedFullAfternoon && missedWholeMorning) {
+          deficitAmountByDate[v.date] = 0.5
         }
       }
 
@@ -967,8 +967,9 @@ export async function createEmployeeRequest(input: {
       // bù 0.5 ngày → đầu ca đến nghỉ trưa; bù 1 ngày → đầu ca đến cuối ca
       // (giờ chỉ để hiển thị — nhân viên đi làm bù giờ nào cũng được, không tính phạt/phụ cấp)
       if (!input.from_time || !input.to_time) {
-        input.from_time = shiftInfo.startTime
-        input.to_time = totalAmount <= 0.5 && shiftInfo.breakStart ? shiftInfo.breakStart : shiftInfo.endTime
+        const makeupDayShift = getShiftInfo(input.request_date)
+        input.from_time = makeupDayShift.startTime
+        input.to_time = totalAmount <= 0.5 && makeupDayShift.breakStart ? makeupDayShift.breakStart : makeupDayShift.endTime
       }
 
       normalizedMakeupCustomData = { [LINKED_DEFICIT_LINKS_KEY]: links }

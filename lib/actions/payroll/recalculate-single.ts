@@ -9,7 +9,7 @@ import { toDateStringVN } from "@/lib/utils/date-utils"
 import { calculateStandardWorkingDays, listMakeupWorkDays } from "./working-days"
 import { getEmployeeViolations } from "./violations"
 import { processAdjustments } from "./generate-payroll"
-import type { ShiftInfo } from "./types"
+import { formatShiftEffectiveRange, getShiftTimesForDate } from "@/lib/utils/shift-utils"
 import { isSaturdayOff, type SaturdayDefaultConfig } from "./working-days-utils"
 import { isSaturdayOffForEmployee } from "@/lib/utils/saturday-utils"
 import { getSaturdayDefaultConfig } from "../work-schedule-settings-actions"
@@ -163,20 +163,18 @@ export async function recalculateSingleEmployee(payroll_item_id: string) {
     .lte("request_date", effectiveEndDate)
 
   const empShift = emp.shift_id ? shiftMap.get(emp.shift_id) : null
-  const shiftStart = empShift?.start_time?.slice(0, 5) || "08:00"
-  const shiftEnd = empShift?.end_time?.slice(0, 5) || "17:00"
-  const breakStart = empShift?.break_start?.slice(0, 5) || "12:00"
-  const breakEnd = empShift?.break_end?.slice(0, 5) || "13:30"
+  // Ca có thể hết hiệu lực giữa kỳ (về ca gốc) → giờ ca phải lấy theo từng ngày
+  const getShiftTimes = (dateStr: string) => getShiftTimesForDate(empShift, dateStr)
+  if (empShift && (empShift.effective_from || empShift.effective_to)) {
+    logger.log(
+      `Ca làm: ${empShift.name} (hiệu lực: ${formatShiftEffectiveRange(empShift)}) — ngày ngoài thời hạn tính theo ca gốc 08:00-17:00`
+    )
+  }
 
   const parseTime = (t: string) => {
     const [h, m] = t.split(":").map(Number)
     return h * 60 + (m || 0)
   }
-
-  const shiftStartMin = parseTime(shiftStart)
-  const shiftEndMin = parseTime(shiftEnd)
-  const breakStartMin = parseTime(breakStart)
-  const breakEndMin = parseTime(breakEnd)
 
   const overtimeDates = new Set<string>()
   const overtimeWithinShift = new Set<string>()
@@ -222,6 +220,7 @@ export async function recalculateSingleEmployee(payroll_item_id: string) {
     
     const fromMinutes = parseTime(fromTime)
     const toMinutes = parseTime(toTime)
+    const { shiftStartMin, shiftEndMin, breakStartMin, breakEndMin } = getShiftTimes(request.request_date || request.from_date)
     const morningHours = (breakStartMin - shiftStartMin) / 60
     const afternoonHours = (shiftEndMin - breakEndMin) / 60
     const totalWorkHours = morningHours + afternoonHours
@@ -397,6 +396,7 @@ export async function recalculateSingleEmployee(payroll_item_id: string) {
       }
 
       // Kiểm tra tất cả khung giờ: nếu TẤT CẢ đều nằm ngoài ca → overtimeWithinShift
+      const { shiftStartMin, shiftEndMin, breakStartMin, breakEndMin } = getShiftTimes(date)
       let allOutsideShift = true
       for (const slot of timeSlots) {
         const fromMin = parseTime(slot.from_time)
@@ -569,7 +569,7 @@ export async function recalculateSingleEmployee(payroll_item_id: string) {
   let unpaidLeaveDays = 0
   let workFromHomeDays = 0
 
-  const calculateDayFraction = (fromTime: string | null, toTime: string | null): number => {
+  const calculateDayFraction = (fromTime: string | null, toTime: string | null, dateStr: string): number => {
     if (!fromTime || !toTime) return 1
 
     const parseTimeToMin = (t: string) => {
@@ -579,10 +579,7 @@ export async function recalculateSingleEmployee(payroll_item_id: string) {
 
     const fromMinutes = parseTimeToMin(fromTime)
     const toMinutes = parseTimeToMin(toTime)
-    const shiftStartMin = parseTimeToMin(shiftStart)
-    const shiftEndMin = parseTimeToMin(shiftEnd)
-    const breakStartMin = parseTimeToMin(breakStart)
-    const breakEndMin = parseTimeToMin(breakEnd)
+    const { shiftStartMin, shiftEndMin, breakStartMin, breakEndMin } = getShiftTimes(dateStr)
 
     const morningHours = (breakStartMin - shiftStartMin) / 60
     const afternoonHours = (shiftEndMin - breakEndMin) / 60
@@ -648,7 +645,7 @@ export async function recalculateSingleEmployee(payroll_item_id: string) {
         const fullDays = Math.floor(diffTime / (1000 * 60 * 60 * 24)) + 1
         
         if (fullDays === 1 && request.from_time && request.to_time) {
-          days = calculateDayFraction(request.from_time, request.to_time)
+          days = calculateDayFraction(request.from_time, request.to_time, request.from_date)
           requestDate = request.from_date
         } else {
           days = fullDays
@@ -656,7 +653,7 @@ export async function recalculateSingleEmployee(payroll_item_id: string) {
           rangeEnd = reqEnd
         }
       } else if (reqType.requires_single_date && request.request_date) {
-        days = calculateDayFraction(request.from_time, request.to_time)
+        days = calculateDayFraction(request.from_time, request.to_time, request.request_date)
         requestDate = request.request_date
       } else if (request.from_date && request.to_date) {
         const parseDate = (dateStr: string) => {
@@ -673,7 +670,7 @@ export async function recalculateSingleEmployee(payroll_item_id: string) {
         const fullDays = Math.floor(diffTime / (1000 * 60 * 60 * 24)) + 1
         
         if (fullDays === 1 && request.from_time && request.to_time) {
-          days = calculateDayFraction(request.from_time, request.to_time)
+          days = calculateDayFraction(request.from_time, request.to_time, request.from_date)
           requestDate = request.from_date
         } else {
           days = fullDays
@@ -826,15 +823,7 @@ export async function recalculateSingleEmployee(payroll_item_id: string) {
   logger.log(`🎁 Ngày nghỉ công ty được cộng: ${companyHolidayWorkDays} ngày`)
 
   // Get violations
-  const shiftInfo: ShiftInfo = {
-    startTime: shiftStart,
-    endTime: shiftEnd,
-    breakStart: breakStart || null,
-    breakEnd: breakEnd || null,
-    singleCheckPerDay: empShift?.single_check_per_day === true,
-  }
-  
-  const violations = await getEmployeeViolations(supabase, emp.id, startDate, effectiveEndDate, shiftInfo)
+  const violations = await getEmployeeViolations(supabase, emp.id, startDate, effectiveEndDate, getShiftTimes)
   // Ngày làm bù (full_day_makeup) không tính vi phạm đi muộn/về sớm: nhân viên tự nguyện
   // đi làm bù ngày nghỉ và có thể chọn ca sáng hoặc ca chiều, nên loại khỏi danh sách vi phạm
   // dùng để tính phạt & phụ cấp. Công bù vẫn được cộng riêng qua consumed_days.

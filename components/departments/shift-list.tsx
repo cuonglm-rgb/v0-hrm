@@ -29,14 +29,43 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { Clock, Plus, Pencil, Trash2, Coffee, Fingerprint } from "lucide-react"
+import { CalendarRange, Clock, Plus, Pencil, Trash2, Coffee, Fingerprint } from "lucide-react"
 import { toast } from "sonner"
 import { createWorkShift, updateWorkShift, deleteWorkShift } from "@/lib/actions/shift-actions"
 import type { WorkShift } from "@/lib/types/database"
+import { getTodayVN } from "@/lib/utils/date-utils"
+import {
+  formatShiftEffectiveRange,
+  getShiftEffectiveStatus,
+  validateShiftEffectiveRange,
+} from "@/lib/utils/shift-utils"
 
 interface ShiftListProps {
   shifts: WorkShift[]
   isHROrAdmin: boolean
+}
+
+function ShiftEffectiveCell({ shift, today }: { shift: WorkShift; today: string }) {
+  const range = formatShiftEffectiveRange(shift)
+  if (!shift.effective_from && !shift.effective_to) {
+    return <span className="text-muted-foreground text-xs">{range}</span>
+  }
+
+  const status = getShiftEffectiveStatus(shift, today)
+  return (
+    <div className="flex flex-col items-center gap-1">
+      <span className="text-xs">{range}</span>
+      {status === "expired" && (
+        <Badge variant="outline" className="bg-red-50 text-red-700">Hết hạn - về ca gốc</Badge>
+      )}
+      {status === "upcoming" && (
+        <Badge variant="outline" className="bg-amber-50 text-amber-700">Chưa hiệu lực</Badge>
+      )}
+      {status === "active" && (
+        <Badge variant="outline" className="bg-green-50 text-green-700">Đang hiệu lực</Badge>
+      )}
+    </div>
+  )
 }
 
 export function ShiftList({ shifts, isHROrAdmin }: ShiftListProps) {
@@ -53,7 +82,12 @@ export function ShiftList({ shifts, isHROrAdmin }: ShiftListProps) {
     break_start: "12:00",
     break_end: "13:30",
     single_check_per_day: false,
+    effective_from: "",
+    effective_to: "",
+    no_expiry: true,
   })
+
+  const today = getTodayVN()
 
   const handleOpenCreate = () => {
     setEditing(null)
@@ -64,6 +98,9 @@ export function ShiftList({ shifts, isHROrAdmin }: ShiftListProps) {
       break_start: "12:00",
       break_end: "13:30",
       single_check_per_day: false,
+      effective_from: "",
+      effective_to: "",
+      no_expiry: true,
     })
     setOpen(true)
   }
@@ -77,6 +114,9 @@ export function ShiftList({ shifts, isHROrAdmin }: ShiftListProps) {
       break_start: shift.break_start?.slice(0, 5) || "12:00",
       break_end: shift.break_end?.slice(0, 5) || "13:30",
       single_check_per_day: shift.single_check_per_day === true,
+      effective_from: shift.effective_from || "",
+      effective_to: shift.effective_to || "",
+      no_expiry: !shift.effective_to,
     })
     setOpen(true)
   }
@@ -93,6 +133,18 @@ export function ShiftList({ shifts, isHROrAdmin }: ShiftListProps) {
       return
     }
 
+    if (!formData.no_expiry && !formData.effective_to) {
+      toast.error("Vui lòng chọn ngày kết thúc hoặc bật \"Không thời hạn\"")
+      return
+    }
+    const effectiveFrom = formData.effective_from || null
+    const effectiveTo = formData.no_expiry ? null : formData.effective_to
+    const rangeError = validateShiftEffectiveRange(effectiveFrom, effectiveTo)
+    if (rangeError) {
+      toast.error(rangeError)
+      return
+    }
+
     setSaving(true)
     try {
       const breakMinutes = calculateBreakMinutes(formData.break_start, formData.break_end)
@@ -106,6 +158,8 @@ export function ShiftList({ shifts, isHROrAdmin }: ShiftListProps) {
           break_end: formData.break_end,
           break_minutes: breakMinutes,
           single_check_per_day: formData.single_check_per_day,
+          effective_from: effectiveFrom,
+          effective_to: effectiveTo,
         })
         if (result.success) {
           toast.success("Đã cập nhật ca làm")
@@ -123,6 +177,8 @@ export function ShiftList({ shifts, isHROrAdmin }: ShiftListProps) {
           break_end: formData.break_end,
           break_minutes: breakMinutes,
           single_check_per_day: formData.single_check_per_day,
+          effective_from: effectiveFrom,
+          effective_to: effectiveTo,
         })
         if (result.success) {
           toast.success("Đã tạo ca làm mới")
@@ -165,7 +221,7 @@ export function ShiftList({ shifts, isHROrAdmin }: ShiftListProps) {
                 Thêm ca làm
               </Button>
             </DialogTrigger>
-            <DialogContent>
+            <DialogContent className="max-h-[90vh] overflow-y-auto">
               <DialogHeader>
                 <DialogTitle>{editing ? "Sửa ca làm" : "Thêm ca làm mới"}</DialogTitle>
                 <DialogDescription>
@@ -227,6 +283,54 @@ export function ShiftList({ shifts, isHROrAdmin }: ShiftListProps) {
                   </div>
                 </div>
 
+                <div className="p-3 bg-blue-50 rounded-lg border border-blue-200">
+                  <div className="flex items-center justify-between gap-4 mb-3">
+                    <div className="flex items-center gap-2">
+                      <CalendarRange className="h-4 w-4 text-blue-600" />
+                      <Label className="text-blue-800">Thời hạn hiệu lực</Label>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Label htmlFor="no_expiry" className="text-sm font-normal">
+                        Không thời hạn
+                      </Label>
+                      <Switch
+                        id="no_expiry"
+                        checked={formData.no_expiry}
+                        onCheckedChange={(v: boolean) => setFormData({ ...formData, no_expiry: v })}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="effective_from" className="text-sm">Từ ngày</Label>
+                      <Input
+                        id="effective_from"
+                        type="date"
+                        className="bg-background"
+                        value={formData.effective_from}
+                        max={formData.no_expiry ? undefined : formData.effective_to || undefined}
+                        onChange={(e) => setFormData({ ...formData, effective_from: e.target.value })}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="effective_to" className="text-sm">Đến hết ngày</Label>
+                      <Input
+                        id="effective_to"
+                        type="date"
+                        className="bg-background"
+                        value={formData.no_expiry ? "" : formData.effective_to}
+                        min={formData.effective_from || undefined}
+                        disabled={formData.no_expiry}
+                        onChange={(e) => setFormData({ ...formData, effective_to: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-2">
+                    Bỏ trống &quot;Từ ngày&quot; nếu không giới hạn ngày bắt đầu. Những ngày ngoài thời hạn,
+                    nhân viên thuộc ca này được tính theo ca gốc 08:00 - 17:00 (nghỉ 12:00 - 13:30).
+                  </p>
+                </div>
+
                 <div className="flex items-start justify-between gap-4 p-3 bg-muted/50 rounded-lg border">
                   <div className="flex gap-2">
                     <Fingerprint className="h-4 w-4 mt-0.5 text-muted-foreground" />
@@ -272,13 +376,14 @@ export function ShiftList({ shifts, isHROrAdmin }: ShiftListProps) {
                 <TableHead className="text-center">Giờ nghỉ trưa</TableHead>
                 <TableHead className="text-center">Thời gian nghỉ</TableHead>
                 <TableHead className="text-center">Chấm công</TableHead>
+                <TableHead className="text-center">Hiệu lực</TableHead>
                 {isHROrAdmin && <TableHead className="text-right">Thao tác</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
               {shifts.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={isHROrAdmin ? 6 : 5} className="text-center py-8 text-muted-foreground">
+                  <TableCell colSpan={isHROrAdmin ? 7 : 6} className="text-center py-8 text-muted-foreground">
                     Chưa có ca làm nào
                   </TableCell>
                 </TableRow>
@@ -324,6 +429,9 @@ export function ShiftList({ shifts, isHROrAdmin }: ShiftListProps) {
                       ) : (
                         <span className="text-muted-foreground text-xs">Vào &amp; ra</span>
                       )}
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <ShiftEffectiveCell shift={shift} today={today} />
                     </TableCell>
                     {isHROrAdmin && (
                       <TableCell className="text-right">

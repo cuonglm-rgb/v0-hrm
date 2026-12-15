@@ -41,7 +41,9 @@ import {
   getTodayVN,
   formatSourceVN,
   calculateLeaveDays,
+  toDateStringVN,
 } from "@/lib/utils/date-utils"
+import { resolveShiftForDate } from "@/lib/utils/shift-utils"
 import { calculateLeaveEntitlement } from "@/lib/utils/leave-utils"
 import { getMakeupDeficitLinks, findLateEarlyMakeupForDeficitDate } from "@/lib/utils/makeup-utils"
 import { Clock, LogIn, LogOut, CheckCircle2, XCircle, Timer, AlertTriangle, Filter, Calendar, Pencil, Trash2 } from "lucide-react"
@@ -383,6 +385,8 @@ export function AttendancePanel({ attendanceLogs, shift, leaveRequests = [], off
   }, [])
 
   const today = getTodayVN()
+  // Ca áp dụng hôm nay (ca hết hiệu lực → ca gốc). Từng ngày chấm công dùng resolveShiftForDate riêng.
+  const todayShift = resolveShiftForDate(shift, today)
   const todayLog = attendanceLogs.find((log) => log.check_in?.startsWith(today))
 
   const hasCheckedIn = !!todayLog
@@ -411,7 +415,7 @@ export function AttendancePanel({ attendanceLogs, shift, leaveRequests = [], off
         const deficitMakeup = employeeId ? findLateEarlyMakeupForDeficitDate(dateStr, employeeId, leaveRequests) : null
         // Tăng ca vào ngày nghỉ theo lịch -> không xét vi phạm theo ca thường
         const overtimeOnOffDay = isOvertimeOnOffDay(dateStr, employeeId, leaveRequests, getHolidayForDate(dateStr, holidays), sd, saturdaySchedules, saturdayConfig)
-        const violations = overtimeOnOffDay ? [] : checkViolations(log.check_in, log.check_out, shift, undefined, sd, makeup)
+        const violations = overtimeOnOffDay ? [] : checkViolations(log.check_in, log.check_out, resolveShiftForDate(shift, toDateStringVN(dateSource)), undefined, sd, makeup)
         const hasViolation = violations.length > 0
         const isLate = violations.some((v) => v.type === "late")
         const isEarlyLeave = violations.some((v) => v.type === "early_leave")
@@ -585,7 +589,7 @@ export function AttendancePanel({ attendanceLogs, shift, leaveRequests = [], off
         if (hasApprovedLeave && !log) return false
         // Chỉ hiển thị ngày có checkout và không có vi phạm
         const makeup = employeeId ? getLateEarlyMakeupForDate(date, employeeId, leaveRequests) : null
-        const violations = log ? checkViolations(log.check_in, log.check_out, shift, undefined, specialDay, makeup) : []
+        const violations = log ? checkViolations(log.check_in, log.check_out, resolveShiftForDate(shift, date), undefined, specialDay, makeup) : []
         return log && log.check_out && violations.length === 0
       }
 
@@ -599,7 +603,7 @@ export function AttendancePanel({ attendanceLogs, shift, leaveRequests = [], off
         const deficitMakeup = employeeId ? findLateEarlyMakeupForDeficitDate(date, employeeId, leaveRequests) : null
         // Tăng ca vào ngày nghỉ theo lịch -> không xét vi phạm theo ca thường
         if (isOvertimeOnOffDay(date, employeeId, leaveRequests, holiday, specialDay, saturdaySchedules, saturdayConfig)) return false
-        const violations = log ? checkViolations(log.check_in, log.check_out, shift, undefined, specialDay, makeup) : []
+        const violations = log ? checkViolations(log.check_in, log.check_out, resolveShiftForDate(shift, date), undefined, specialDay, makeup) : []
         // Ngày thiếu công gốc đã có phiếu làm bù -> không còn là vi phạm
         if (deficitMakeup && violations.length > 0 && violations.every((v) => v.type === "late" || v.type === "early_leave")) {
           return false
@@ -706,12 +710,12 @@ export function AttendancePanel({ attendanceLogs, shift, leaveRequests = [], off
                   {formatCurrentTimeVN(currentTime)}
                 </p>
               </div>
-              {shift && (
+              {todayShift && (
                 <div className="text-right">
                   <p className="text-sm text-muted-foreground">Ca làm việc</p>
-                  <p className="font-medium">{shift.name}</p>
+                  <p className="font-medium">{todayShift.name}</p>
                   <p className="text-sm text-muted-foreground">
-                    {shift.start_time.slice(0, 5)} - {shift.end_time.slice(0, 5)}
+                    {todayShift.start_time.slice(0, 5)} - {todayShift.end_time.slice(0, 5)}
                   </p>
                 </div>
               )}
@@ -850,6 +854,7 @@ export function AttendancePanel({ attendanceLogs, shift, leaveRequests = [], off
                   </TableRow>
                 ) : (
                   paginatedAttendance.map(({ date, log, leaveRequest, holiday, specialDay }) => {
+                    const dayShift = resolveShiftForDate(shift, date)
                     // Kiểm tra nếu là làm nửa ngày
                     let isHalfDayWork = false
                     let isAfternoonOnly = false // Nghỉ buổi sáng, làm buổi chiều
@@ -878,21 +883,21 @@ export function AttendancePanel({ attendanceLogs, shift, leaveRequests = [], off
                       }
                     }
                     // Nếu không có phiếu nghỉ nửa ngày, kiểm tra dựa vào giờ check in/out
-                    else if (log && log.check_in && log.check_out && shift) {
+                    else if (log && log.check_in && log.check_out && dayShift) {
                       const checkInDate = new Date(log.check_in)
                       const checkOutDate = new Date(log.check_out)
                       const checkInMinutes = checkInDate.getHours() * 60 + checkInDate.getMinutes()
                       const checkOutMinutes = checkOutDate.getHours() * 60 + checkOutDate.getMinutes()
 
-                      const breakStart = shift.break_start?.slice(0, 5) || "12:00"
-                      const breakEnd = shift.break_end?.slice(0, 5) || "13:00"
+                      const breakStart = dayShift.break_start?.slice(0, 5) || "12:00"
+                      const breakEnd = dayShift.break_end?.slice(0, 5) || "13:00"
                       const [bsH, bsM] = breakStart.split(":").map(Number)
                       const [beH, beM] = breakEnd.split(":").map(Number)
                       const breakStartMinutes = bsH * 60 + bsM
                       const breakEndMinutes = beH * 60 + beM
 
                       // Xác định giờ tan ca hiệu lực (có thể bị ghi đè bởi ngày đặc biệt)
-                      const effectiveEnd = specialDay?.custom_end_time?.slice(0, 5) || shift.end_time?.slice(0, 5) || "17:00"
+                      const effectiveEnd = specialDay?.custom_end_time?.slice(0, 5) || dayShift.end_time?.slice(0, 5) || "17:00"
                       const [seH, seM] = effectiveEnd.split(":").map(Number)
                       const shiftEndMinutes = seH * 60 + seM
 
@@ -929,7 +934,7 @@ export function AttendancePanel({ attendanceLogs, shift, leaveRequests = [], off
                     const makeup = employeeId ? getLateEarlyMakeupForDate(date, employeeId, leaveRequests) : null
                     // Ngày thiếu công gốc được bù bằng phiếu làm bù nộp ở ngày khác
                     const deficitMakeup = employeeId ? findLateEarlyMakeupForDeficitDate(date, employeeId, leaveRequests) : null
-                    const violations = log && !overtimeOnOffDay ? checkViolations(log.check_in, log.check_out, shift, { isAfternoonOnly, isMorningOnly }, specialDay, makeup) : []
+                    const violations = log && !overtimeOnOffDay ? checkViolations(log.check_in, log.check_out, dayShift, { isAfternoonOnly, isMorningOnly }, specialDay, makeup) : []
                     const hasViolation = violations.length > 0
                     const isLate = violations.some((v) => v.type === "late")
                     const isEarlyLeave = violations.some((v) => v.type === "early_leave")

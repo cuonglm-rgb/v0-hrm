@@ -37,7 +37,8 @@ import type { AttendanceLogWithRelations, WorkShift, SpecialWorkDay, EmployeeReq
 import { findLateEarlyMakeupForDeficitDate } from "@/lib/utils/makeup-utils"
 import type { Holiday } from "@/lib/actions/attendance-actions"
 import type { SaturdaySchedule } from "@/lib/actions/saturday-schedule-actions"
-import { formatDateVN, formatTimeVN, formatSourceVN } from "@/lib/utils/date-utils"
+import { formatDateVN, formatTimeVN, formatSourceVN, toDateStringVN } from "@/lib/utils/date-utils"
+import { resolveShiftForDate } from "@/lib/utils/shift-utils"
 import { Upload, Download, FileSpreadsheet, CheckCircle, XCircle, AlertCircle, AlertTriangle, Clock, Filter, Search, Loader2, Calendar } from "lucide-react"
 import { usePagination } from "@/hooks/use-pagination"
 import { useSaturdayConfig } from "@/hooks/use-saturday-config"
@@ -353,7 +354,7 @@ export function AttendanceManagementPanel({ attendanceLogs, specialDays = [], ho
       
       // Lọc theo trạng thái
       if (filterStatus !== "all") {
-        const shift = log.employee?.shift
+        const shift = resolveShiftForDate(log.employee?.shift, toDateStringVN(dateSource))
         const logDateOnly = dateSource.split('T')[0]
         const specialDay = logDateOnly ? specialDaysMap.get(logDateOnly) : null
         // Tăng ca vào ngày nghỉ theo lịch: không xét nửa ngày / vi phạm theo ca thường
@@ -785,8 +786,8 @@ export function AttendanceManagementPanel({ attendanceLogs, specialDays = [], ho
                   </TableRow>
                 ) : (
                   paginatedLogs.map((log) => {
-                    const shift = log.employee?.shift
                     const dateSource = log.check_in || log.check_out || log.created_at
+                    const shift = resolveShiftForDate(log.employee?.shift, toDateStringVN(dateSource))
                     const logDateOnly = dateSource ? dateSource.split('T')[0] : null
                     const specialDay = logDateOnly ? specialDaysMap.get(logDateOnly) : null
                     // Tăng ca vào ngày nghỉ theo lịch: không xét nửa ngày / vi phạm theo ca thường

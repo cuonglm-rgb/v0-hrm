@@ -12,7 +12,8 @@ export async function getEmployeeViolations(
   employeeId: string,
   startDate: string,
   endDate: string,
-  shift: ShiftInfo
+  // Giờ ca theo từng ngày: ca có thể hết hiệu lực giữa kỳ
+  getShift: (dateStr: string) => ShiftInfo
 ): Promise<AttendanceViolation[]> {
   const violations: AttendanceViolation[] = []
 
@@ -112,15 +113,6 @@ export async function getEmployeeViolations(
 
   if (logs) {
     console.log(`[Violations] Xử lý ${logs.length} attendance logs`)
-    
-    let breakStartMinutes = 0
-    let breakEndMinutes = 0
-    if (shift.breakStart && shift.breakEnd) {
-      const [bsH, bsM] = shift.breakStart.split(":").map(Number)
-      const [beH, beM] = shift.breakEnd.split(":").map(Number)
-      breakStartMinutes = bsH * 60 + bsM
-      breakEndMinutes = beH * 60 + beM
-    }
 
     for (const log of logs) {
       // Xác định ngày của log - ưu tiên check_in, nếu không có thì dùng check_out
@@ -142,6 +134,16 @@ export async function getEmployeeViolations(
       } else {
         // Không có cả check_in và check_out - bỏ qua
         continue
+      }
+
+      const shift = getShift(dateStr)
+      let breakStartMinutes = 0
+      let breakEndMinutes = 0
+      if (shift.breakStart && shift.breakEnd) {
+        const [bsH, bsM] = shift.breakStart.split(":").map(Number)
+        const [beH, beM] = shift.breakEnd.split(":").map(Number)
+        breakStartMinutes = bsH * 60 + bsM
+        breakEndMinutes = beH * 60 + beM
       }
 
       // ƯU TIÊN: Nếu có phiếu quên chấm công đến đã duyệt → dùng giờ trong phiếu

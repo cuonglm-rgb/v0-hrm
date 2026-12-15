@@ -10,7 +10,7 @@ import { calculateLeaveEntitlement } from "@/lib/utils/leave-utils"
 import { calculateLeaveDays } from "@/lib/utils/date-utils"
 import { calculateStandardWorkingDays, listMakeupWorkDays } from "./working-days"
 import { getEmployeeViolations } from "./violations"
-import type { ShiftInfo } from "./types"
+import { formatShiftEffectiveRange, getShiftTimesForDate } from "@/lib/utils/shift-utils"
 import { isSaturdayOff, type SaturdayDefaultConfig } from "./working-days-utils"
 import { isSaturdayOffForEmployee } from "@/lib/utils/saturday-utils"
 import { getSaturdayDefaultConfig } from "../work-schedule-settings-actions"
@@ -272,20 +272,18 @@ async function processEmployeePayroll(
 
   // Lấy shift của nhân viên
   const empShift = emp.shift_id ? shiftMap.get(emp.shift_id) : null
-  const shiftStart = empShift?.start_time?.slice(0, 5) || "08:00"
-  const shiftEnd = empShift?.end_time?.slice(0, 5) || "17:00"
-  const breakStart = empShift?.break_start?.slice(0, 5) || "12:00"
-  const breakEnd = empShift?.break_end?.slice(0, 5) || "13:30"
+  // Ca có thể hết hiệu lực giữa kỳ (về ca gốc) → giờ ca phải lấy theo từng ngày
+  const getShiftTimes = (dateStr: string) => getShiftTimesForDate(empShift, dateStr)
+  if (empShift && (empShift.effective_from || empShift.effective_to)) {
+    logger.log(
+      `Ca làm: ${empShift.name} (hiệu lực: ${formatShiftEffectiveRange(empShift)}) — ngày ngoài thời hạn tính theo ca gốc 08:00-17:00`
+    )
+  }
 
   const parseTime = (t: string) => {
     const [h, m] = t.split(":").map(Number)
     return h * 60 + (m || 0)
   }
-
-  const shiftStartMin = parseTime(shiftStart)
-  const shiftEndMin = parseTime(shiftEnd)
-  const breakStartMin = parseTime(breakStart)
-  const breakEndMin = parseTime(breakEnd)
 
   // Lấy phiếu tăng ca (join thêm request_time_slots cho nhiều khung giờ)
   const { data: overtimeRequestDates } = await supabase
@@ -357,6 +355,7 @@ async function processEmployeePayroll(
     
     const fromMinutes = parseTime(fromTime)
     const toMinutes = parseTime(toTime)
+    const { shiftStartMin, shiftEndMin, breakStartMin, breakEndMin } = getShiftTimes(request.request_date || request.from_date)
     const morningHours = (breakStartMin - shiftStartMin) / 60
     const afternoonHours = (shiftEndMin - breakEndMin) / 60
     const totalWorkHours = morningHours + afternoonHours
@@ -534,6 +533,7 @@ async function processEmployeePayroll(
 
       // Kiểm tra tất cả khung giờ: nếu TẤT CẢ đều nằm ngoài ca → overtimeWithinShift
       // Nếu có bất kỳ khung giờ nào trùng ca VÀ là ngày nghỉ/lễ → overtimeDates
+      const { shiftStartMin, shiftEndMin, breakStartMin, breakEndMin } = getShiftTimes(date)
       let allOutsideShift = true
       for (const slot of timeSlots) {
         const fromMin = parseTime(slot.from_time)
@@ -788,14 +788,7 @@ async function processEmployeePayroll(
   logger.log(`🎁 Ngày nghỉ công ty được cộng: ${companyHolidayWorkDays} ngày`)
 
   // Lấy vi phạm chấm công
-  const shiftInfo: ShiftInfo = {
-    startTime: shiftStart,
-    endTime: shiftEnd,
-    breakStart: breakStart || null,
-    breakEnd: breakEnd || null,
-    singleCheckPerDay: empShift?.single_check_per_day === true,
-  }
-  const violations = await getEmployeeViolations(supabase, emp.id, startDate, effectiveEndDate, shiftInfo)
+  const violations = await getEmployeeViolations(supabase, emp.id, startDate, effectiveEndDate, getShiftTimes)
   // Ngày làm bù (full_day_makeup) không tính vi phạm đi muộn/về sớm: nhân viên tự nguyện
   // đi làm bù ngày nghỉ và có thể chọn ca sáng hoặc ca chiều, nên loại khỏi danh sách vi phạm
   // dùng để tính phạt & phụ cấp. Công bù vẫn được cộng riêng qua consumed_days.
@@ -1169,12 +1162,8 @@ async function processLeaveRequests(
   let workFromHomeDays = 0
 
   const empShift = shiftId ? shiftMap.get(shiftId) : null
-  const shiftStart = empShift?.start_time?.slice(0, 5) || "08:00"
-  const shiftEnd = empShift?.end_time?.slice(0, 5) || "17:00"
-  const breakStart = empShift?.break_start?.slice(0, 5) || "12:00"
-  const breakEnd = empShift?.break_end?.slice(0, 5) || "13:00"
 
-  const calculateDayFraction = (fromTime: string | null, toTime: string | null): number => {
+  const calculateDayFraction = (fromTime: string | null, toTime: string | null, dateStr: string): number => {
     if (!fromTime || !toTime) return 1
 
     const parseTime = (t: string) => {
@@ -1184,10 +1173,7 @@ async function processLeaveRequests(
 
     const fromMinutes = parseTime(fromTime)
     const toMinutes = parseTime(toTime)
-    const shiftStartMin = parseTime(shiftStart)
-    const shiftEndMin = parseTime(shiftEnd)
-    const breakStartMin = parseTime(breakStart)
-    const breakEndMin = parseTime(breakEnd)
+    const { shiftStartMin, shiftEndMin, breakStartMin, breakEndMin } = getShiftTimesForDate(empShift, dateStr, "13:00")
 
     const morningHours = (breakStartMin - shiftStartMin) / 60
     const afternoonHours = (shiftEndMin - breakEndMin) / 60
@@ -1220,20 +1206,20 @@ async function processLeaveRequests(
   }
 
   // Helper: tính tổng phân số ngày từ nhiều khung giờ
-  const calculateMultiSlotDayFraction = (request: any): number => {
+  const calculateMultiSlotDayFraction = (request: any, dateStr: string): number => {
     const slots = request.time_slots as any[] | null
     if (slots && slots.length > 1) {
       // Nhiều khung giờ: tính tổng phân số từ mỗi slot
       let totalFraction = 0
       for (const slot of slots) {
-        totalFraction += calculateDayFraction(slot.from_time, slot.to_time)
+        totalFraction += calculateDayFraction(slot.from_time, slot.to_time, dateStr)
       }
       // Cap tại 1 ngày
       return Math.min(totalFraction, 1)
     }
     // Một khung giờ hoặc không có: dùng logic cũ
     const { from_time, to_time } = getEffectiveTimeRange(request)
-    return calculateDayFraction(from_time, to_time)
+    return calculateDayFraction(from_time, to_time, dateStr)
   }
 
   // Cap tổng (công + phép) mỗi ngày tối đa 1 công — chống đếm trùng khi có
@@ -1283,7 +1269,7 @@ async function processLeaveRequests(
         const fullDays = Math.floor(diffTime / (1000 * 60 * 60 * 24)) + 1
         
         if (fullDays === 1 && (effFromTime && effToTime)) {
-          days = calculateMultiSlotDayFraction(request)
+          days = calculateMultiSlotDayFraction(request, request.from_date)
           requestDate = request.from_date
         } else {
           days = fullDays
@@ -1291,7 +1277,7 @@ async function processLeaveRequests(
           rangeEnd = reqEnd
         }
       } else if (reqType.requires_single_date && request.request_date) {
-        days = calculateMultiSlotDayFraction(request)
+        days = calculateMultiSlotDayFraction(request, request.request_date)
         requestDate = request.request_date
       } else if (request.from_date && request.to_date) {
         const parseDate = (dateStr: string) => {
@@ -1308,7 +1294,7 @@ async function processLeaveRequests(
         const fullDays = Math.floor(diffTime / (1000 * 60 * 60 * 24)) + 1
         
         if (fullDays === 1 && (effFromTime && effToTime)) {
-          days = calculateMultiSlotDayFraction(request)
+          days = calculateMultiSlotDayFraction(request, request.from_date)
           requestDate = request.from_date
         } else {
           days = fullDays
