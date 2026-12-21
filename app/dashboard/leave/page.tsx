@@ -33,6 +33,7 @@ export default async function LeavePage() {
         <LeaveRequestPanel 
           requestTypes={requestTypes}
           employeeRequests={employeeRequests}
+          employeeShift={employee?.shift ?? null}
         />
       </div>
     </DashboardLayout>

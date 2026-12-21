@@ -22,7 +22,8 @@ import {
 } from "@/components/ui/dialog"
 import { createEmployeeRequest, updateEmployeeRequest, cancelEmployeeRequest, getEligibleApprovers, getRequestAssignedApprovers, listRequestTypeApprovers, getRequestEditPolicy } from "@/lib/actions/request-type-actions"
 import { uploadRequestAttachment } from "@/lib/actions/upload-actions"
-import type { RequestType, EmployeeRequestWithRelations, EligibleApprover, CustomField } from "@/lib/types/database"
+import type { RequestType, EmployeeRequestWithRelations, EligibleApprover, CustomField, WorkShift } from "@/lib/types/database"
+import { usesLeaveSession, getLeaveSessionTimes, detectLeaveSession, isMultiDayRange, LEAVE_SESSIONS, getLeaveSessionLabel, type LeaveSession } from "@/lib/utils/leave-session-utils"
 import { formatDateVN, calculateDays, calculateLeaveDays } from "@/lib/utils/date-utils"
 import { validateTimeSlot, validateNoOverlap, addTimeSlot, removeTimeSlot, getTimeSlotsWithFallback, formatTimeSlots } from "@/lib/utils/time-slot-utils"
 import { isMakeupRequestType, LINKED_DEFICIT_DATE_KEY, LINKED_DEFICIT_LINKS_KEY, getMakeupDeficitLinks, type MakeupDeficitLink } from "@/lib/utils/makeup-utils"
@@ -30,9 +31,16 @@ import { Plus, X, Calendar, FileText, Paperclip, Upload, Loader2, Filter, Search
 import { usePagination } from "@/hooks/use-pagination"
 import { DataPagination } from "@/components/shared/data-pagination"
 
+// Điện thoại: modal neo sát mép trên và tự cuộn bên trong. Modal căn giữa không giới hạn chiều cao
+// sẽ tràn khỏi màn hình khi bật bàn phím / mở danh sách người duyệt (không cuộn tới nút Gửi được),
+// và nhảy lên xuống mỗi khi nội dung đổi chiều cao.
+const MOBILE_FRIENDLY_DIALOG =
+  "max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain top-4 translate-y-0 sm:top-[50%] sm:translate-y-[-50%]"
+
 interface LeaveRequestPanelProps {
   requestTypes: RequestType[]
   employeeRequests: EmployeeRequestWithRelations[]
+  employeeShift?: WorkShift | null
 }
 
 // Unified request type for combined list
@@ -50,7 +58,7 @@ interface UnifiedRequest {
   originalData: EmployeeRequestWithRelations
 }
 
-export function LeaveRequestPanel({ requestTypes, employeeRequests }: LeaveRequestPanelProps) {
+export function LeaveRequestPanel({ requestTypes, employeeRequests, employeeShift = null }: LeaveRequestPanelProps) {
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -67,6 +75,11 @@ export function LeaveRequestPanel({ requestTypes, employeeRequests }: LeaveReque
   
   // Multi time slots
   const [timeSlots, setTimeSlots] = useState<{ from_time: string; to_time: string }[]>([{ from_time: "", to_time: "" }])
+
+  // Khoảng ngày (Từ ngày / Đến ngày) và buổi nghỉ cho phiếu nghỉ phép năm
+  const [rangeFrom, setRangeFrom] = useState("")
+  const [rangeTo, setRangeTo] = useState("")
+  const [leaveSession, setLeaveSession] = useState<LeaveSession>("full")
 
   // Full-day makeup: nhiều ngày thiếu công + amount (0.5 / 1)
   const [deficitLinks, setDeficitLinks] = useState<MakeupDeficitLink[]>([{ deficit_date: "", amount: 0.5 }])
@@ -190,6 +203,27 @@ export function LeaveRequestPanel({ requestTypes, employeeRequests }: LeaveReque
   useEffect(() => {
     setTimeSlots([{ from_time: "", to_time: "" }])
   }, [selectedTypeId])
+
+  // Khởi tạo khoảng ngày + buổi nghỉ khi mở form (tạo mới hoặc sửa phiếu)
+  useEffect(() => {
+    const o = editingRequest?.originalData
+    const from = o?.from_date || ""
+    const to = o?.to_date || ""
+    setRangeFrom(from)
+    setRangeTo(to)
+    setLeaveSession(o ? detectLeaveSession(employeeShift, from, to, o.from_time, o.to_time) : "full")
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTypeId, editingRequest?.id])
+
+  const isLeaveSessionType = usesLeaveSession(selectedType?.code)
+  const isMultiDay = isMultiDayRange(rangeFrom, rangeTo)
+  useEffect(() => {
+    if (isMultiDay) setLeaveSession("full")
+  }, [isMultiDay])
+  const effectiveLeaveSession: LeaveSession = isMultiDay ? "full" : leaveSession
+  const leaveSessionTimes = isLeaveSessionType && rangeFrom
+    ? getLeaveSessionTimes(employeeShift, effectiveLeaveSession, rangeFrom, rangeTo || rangeFrom)
+    : null
 
   // Normalize all requests
   const allRequests = useMemo<UnifiedRequest[]>(() => {
@@ -722,7 +756,7 @@ export function LeaveRequestPanel({ requestTypes, employeeRequests }: LeaveReque
             Tạo phiếu mới
           </Button>
         </DialogTrigger>
-        <DialogContent className="max-w-lg">
+        <DialogContent className={MOBILE_FRIENDLY_DIALOG}>
           {!selectedType ? (
             <>
               <DialogHeader>
@@ -769,24 +803,64 @@ export function LeaveRequestPanel({ requestTypes, employeeRequests }: LeaveReque
                   <div className="grid grid-cols-2 gap-4">
                     <div className="grid gap-2">
                       <Label>Từ ngày *</Label>
-                      <Input 
-                        type="date" 
-                        name="from_date" 
-                        required 
+                      <Input
+                        type="date"
+                        name="from_date"
+                        required
                         disabled={editPolicy?.onlyCustomFields}
-                        defaultValue={editingRequest?.originalData.from_date || ""}
+                        value={rangeFrom}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          setRangeFrom(v)
+                          // Chọn "Từ ngày" thì tự điền "Đến ngày" (nghỉ 1 ngày là trường hợp phổ biến)
+                          if (v && (!rangeTo || rangeTo < v)) setRangeTo(v)
+                        }}
                       />
                     </div>
                     <div className="grid gap-2">
                       <Label>Đến ngày *</Label>
-                      <Input 
-                        type="date" 
-                        name="to_date" 
-                        required 
+                      <Input
+                        type="date"
+                        name="to_date"
+                        required
                         disabled={editPolicy?.onlyCustomFields}
-                        defaultValue={editingRequest?.originalData.to_date || ""}
+                        min={rangeFrom || undefined}
+                        value={rangeTo}
+                        onChange={(e) => setRangeTo(e.target.value)}
                       />
                     </div>
+                  </div>
+                )}
+                {isLeaveSessionType && selectedType.requires_date_range && (
+                  <div className="grid gap-2">
+                    <Label>Thời gian nghỉ *</Label>
+                    <Select
+                      value={effectiveLeaveSession}
+                      onValueChange={(v) => setLeaveSession(v as LeaveSession)}
+                      disabled={editPolicy?.onlyCustomFields}
+                    >
+                      <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {LEAVE_SESSIONS.map((s) => (
+                          <SelectItem key={s} value={s} disabled={isMultiDay && s !== "full"}>
+                            {getLeaveSessionLabel(s, selectedType.code)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {leaveSessionTimes && (
+                      <>
+                        <input type="hidden" name="from_time" value={leaveSessionTimes.from_time} />
+                        <input type="hidden" name="to_time" value={leaveSessionTimes.to_time} />
+                      </>
+                    )}
+                    <p className="text-xs text-muted-foreground">
+                      {isMultiDay
+                        ? "Nghỉ nhiều ngày chỉ chọn được nghỉ cả ngày."
+                        : leaveSessionTimes
+                          ? `Theo ca làm: ${leaveSessionTimes.from_time} - ${leaveSessionTimes.to_time} (${effectiveLeaveSession === "full" ? "1" : "0,5"} ngày${selectedType.code === "annual_leave" ? " phép" : ""})`
+                          : "Chọn ngày nghỉ để xem giờ theo ca làm."}
+                    </p>
                   </div>
                 )}
                 {selectedType.requires_single_date && (
@@ -882,7 +956,7 @@ export function LeaveRequestPanel({ requestTypes, employeeRequests }: LeaveReque
                     />
                   </div>
                 )}
-                {selectedType.requires_time_range && !selectedType.allows_multiple_time_slots && selectedType.code !== "full_day_makeup" && (
+                {selectedType.requires_time_range && !selectedType.allows_multiple_time_slots && selectedType.code !== "full_day_makeup" && !isLeaveSessionType && (
                   <div className="grid grid-cols-2 gap-4">
                     <div className="grid gap-2">
                       <Label>Từ giờ *</Label>
@@ -1506,7 +1580,7 @@ export function LeaveRequestPanel({ requestTypes, employeeRequests }: LeaveReque
 
       {/* Dialog xem chi tiết phiếu */}
       <Dialog open={viewDialogOpen} onOpenChange={(o) => { setViewDialogOpen(o); if (!o) { setViewingRequest(null); setAssignedApprovers([]) } }}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className={MOBILE_FRIENDLY_DIALOG}>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <FileText className="h-5 w-5" />

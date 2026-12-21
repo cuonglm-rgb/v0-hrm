@@ -6,6 +6,9 @@ import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import type { EligibleApprover } from "@/lib/types/database"
 
+const isCoarsePointer = () =>
+  typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches
+
 interface ApproverSelectProps {
   approvers: EligibleApprover[]
   selected: string[]
@@ -46,7 +49,14 @@ export function ApproverSelect({
   const handleSelect = (approverId: string) => {
     onChange([...selected, approverId])
     setInputValue("")
-    inputRef.current?.focus()
+    if (isCoarsePointer()) {
+      // Điện thoại: chọn xong thì đóng danh sách và ẩn bàn phím, tránh màn hình nhảy liên tục.
+      // Muốn thêm người thì chạm lại vào ô.
+      setOpen(false)
+      inputRef.current?.blur()
+    } else {
+      inputRef.current?.focus()
+    }
   }
 
   const handleRemove = (approverId: string) => {
@@ -70,12 +80,15 @@ export function ApproverSelect({
     return () => document.removeEventListener("pointerdown", handlePointerOutside)
   }, [])
 
-  // When the list opens, make sure it is scrolled into view inside the modal.
+  // Khi danh sách vừa mở, cuộn nó vào tầm nhìn trong modal. Chỉ làm 1 lần lúc mở,
+  // không chạy lại mỗi lần gõ phím (trước đây gây giật khi đang gõ trên điện thoại).
   React.useEffect(() => {
-    if (open && listRef.current) {
-      listRef.current.scrollIntoView({ block: "nearest" })
-    }
-  }, [open, filteredApprovers.length])
+    if (!open) return
+    const id = window.setTimeout(() => {
+      listRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+    }, 50)
+    return () => window.clearTimeout(id)
+  }, [open])
 
   return (
     <div ref={containerRef} className="relative">
@@ -100,7 +113,8 @@ export function ApproverSelect({
             )}
             <button
               type="button"
-              className="ml-1 rounded-full outline-none ring-offset-background focus:ring-2 focus:ring-ring focus:ring-offset-2"
+              aria-label={`Bỏ ${approver.full_name}`}
+              className="ml-0.5 -my-1 -mr-1 rounded-full p-1.5 outline-none ring-offset-background focus:ring-2 focus:ring-ring focus:ring-offset-2"
               onClick={(e) => {
                 e.stopPropagation()
                 handleRemove(approver.id)
@@ -121,7 +135,8 @@ export function ApproverSelect({
           onFocus={() => setOpen(true)}
           onKeyDown={handleKeyDown}
           placeholder={selected.length === 0 ? placeholder : ""}
-          className="flex-1 bg-transparent outline-none placeholder:text-muted-foreground min-w-[120px]"
+          // text-base trên điện thoại: chữ < 16px làm Safari iOS tự zoom cả trang khi chạm vào ô
+          className="flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground min-w-[120px] md:text-sm"
           disabled={disabled}
         />
       </div>
@@ -149,7 +164,7 @@ export function ApproverSelect({
               {filteredApprovers.map((approver) => (
                 <div
                   key={approver.id}
-                  className="flex cursor-pointer items-center gap-3 rounded-sm px-2 py-2 hover:bg-accent"
+                  className="flex cursor-pointer items-center gap-3 rounded-sm px-2 py-2 hover:bg-accent active:bg-accent"
                   onClick={() => handleSelect(approver.id)}
                 >
                   <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary/10 text-xs font-medium text-primary">
