@@ -1,4 +1,84 @@
 import { differenceInCalendarMonths, differenceInYears, endOfYear, startOfYear, isBefore, getMonth, getDate, getYear, parseISO } from "date-fns"
+import { calculateDays, calculateLeaveDays } from "./date-utils"
+
+/**
+ * Quy tắc áp dụng từ ngày này (tính theo NGÀY NGHỈ), KHÔNG cộng dồn phép chưa dùng sang tháng sau:
+ * - Tháng 1 (tháng vào làm, thử việc): không có phép.
+ * - Tháng 2-6 (5 tháng dương lịch tiếp theo): tối đa 1 ngày phép/tháng.
+ * - Từ tháng 7: dùng toàn bộ quỹ phép năm.
+ * Trước ngày này: quy tắc cũ (5 tháng đầu, mỗi tháng cộng 1 ngày, có cộng dồn).
+ */
+export const MONTHLY_LEAVE_CAP_START = "2027-01-01"
+export const MONTHLY_LEAVE_CAP_MONTHS = 5
+export const MONTHLY_LEAVE_CAP_DAYS = 1
+
+/**
+ * Ngày đầu tiên được nghỉ phép: ngày chính thức, nhưng không sớm hơn mùng 1 tháng sau tháng vào làm
+ * (hồ sơ ghi ngày chính thức trùng ngày vào làm thì tháng vào làm vẫn là tháng 1, chưa có phép).
+ */
+export function getLeaveStartDate(officialDateStr: string | null, joinDateStr: string | null | undefined): string | null {
+  if (!officialDateStr) return null
+  const official = officialDateStr.slice(0, 10)
+  if (!joinDateStr) return official
+  const [y, m] = joinDateStr.split("-").map(Number)
+  const nextMonth = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`
+  return official > nextMonth ? official : nextMonth
+}
+
+/**
+ * Tháng (YYYY-MM) có bị giới hạn 1 ngày phép/tháng không.
+ * @param leaveStartDate kết quả của getLeaveStartDate
+ */
+export function isMonthlyLeaveCapped(leaveStartDate: string | null, month: string): boolean {
+  if (!leaveStartDate || month < MONTHLY_LEAVE_CAP_START.slice(0, 7)) return false
+  const [y, m] = month.split("-").map(Number)
+  const [startY, startM] = leaveStartDate.split("-").map(Number)
+  const monthIndex = (y - startY) * 12 + (m - startM)
+  return monthIndex >= 0 && monthIndex < MONTHLY_LEAVE_CAP_MONTHS
+}
+
+/** Ngày nghỉ (YYYY-MM-DD) rơi vào thời gian thử việc (trước leaveStartDate) → không có phép. */
+export function isProbationLeaveDate(leaveStartDate: string | null, date: string): boolean {
+  return !!leaveStartDate && date >= MONTHLY_LEAVE_CAP_START && date < leaveStartDate
+}
+
+export interface LeavePeriod {
+  from_date: string | null
+  to_date: string | null
+  from_time?: string | null
+  to_time?: string | null
+}
+
+/** Số ngày phép của phiếu rơi vào tháng (YYYY-MM). Phiếu vắt qua 2 tháng được tách theo từng tháng. */
+export function getLeaveDaysInMonth(leave: LeavePeriod, month: string): number {
+  if (!leave.from_date) return 0
+  const to = leave.to_date || leave.from_date
+  if (leave.from_date === to) {
+    return leave.from_date.slice(0, 7) === month
+      ? calculateLeaveDays(leave.from_date, to, leave.from_time, leave.to_time)
+      : 0
+  }
+  const [y, m] = month.split("-").map(Number)
+  const monthStart = `${month}-01`
+  const monthEnd = `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0")}`
+  const start = leave.from_date > monthStart ? leave.from_date : monthStart
+  const end = to < monthEnd ? to : monthEnd
+  return start <= end ? calculateDays(start, end) : 0
+}
+
+/** Các tháng (YYYY-MM) mà phiếu nghỉ chạm tới. */
+export function getLeaveMonths(leave: LeavePeriod): string[] {
+  if (!leave.from_date) return []
+  const last = (leave.to_date || leave.from_date).slice(0, 7)
+  const months: string[] = []
+  let [y, m] = leave.from_date.split("-").map(Number)
+  for (;;) {
+    const month = `${y}-${String(m).padStart(2, "0")}`
+    if (month > last) return months
+    months.push(month)
+    if (++m > 12) { m = 1; y++ }
+  }
+}
 
 /**
  * Calculates the total annual leave entitlement for a specific year.
@@ -77,23 +157,48 @@ export function calculateLeaveEntitlement(officialDateStr: string | null, curren
 }
 
 /**
- * Calculates the available leave balance at a specific point in time, considering the "1 day/month for first 5 months" rule.
+ * Calculates the available leave balance at a specific point in time.
+ * - Từ MONTHLY_LEAVE_CAP_START: thử việc không có phép; 5 tháng tiếp theo tối đa 1 ngày/tháng, không cộng dồn.
+ * - Trước đó: 5 tháng đầu, mỗi tháng cộng 1 ngày, có cộng dồn.
  * 
- * @param officialDateStr 
- * @param currentYear 
- * @param usedDays 
- * @returns 
+ * @param usedDays Số ngày đã dùng trong năm của targetDate
+ * @param usedDaysThisMonth Số ngày đã dùng trong tháng của targetDate (dùng cho quy tắc không cộng dồn)
+ * @param joinDateStr Ngày vào làm, để tính tháng thử việc (tháng 1)
+ * @returns restrictionNote: câu giải thích khi quỹ phép đang bị giới hạn, null nếu không
  */
 export function calculateAvailableBalance(
   officialDateStr: string | null, 
   usedDays: number, 
-  targetDate: Date = new Date()
-): { totalEntitlement: number, availableToUse: number, remaining: number, isRestricted: boolean } {
+  targetDate: Date = new Date(),
+  usedDaysThisMonth: number = 0,
+  joinDateStr?: string | null
+): { totalEntitlement: number, availableToUse: number, remaining: number, restrictionNote: string | null } {
   const currentYear = getYear(targetDate)
   const totalEntitlement = calculateLeaveEntitlement(officialDateStr, currentYear)
   
   if (!officialDateStr) {
-    return { totalEntitlement: 0, availableToUse: 0, remaining: 0, isRestricted: false }
+    return { totalEntitlement: 0, availableToUse: 0, remaining: 0, restrictionNote: null }
+  }
+
+  const targetMonth = `${currentYear}-${String(getMonth(targetDate) + 1).padStart(2, "0")}`
+  const leaveStartDate = getLeaveStartDate(officialDateStr, joinDateStr)
+  const targetDay = `${targetMonth}-${String(getDate(targetDate)).padStart(2, "0")}`
+  if (isProbationLeaveDate(leaveStartDate, targetDay)) {
+    return {
+      totalEntitlement,
+      availableToUse: 0,
+      remaining: 0,
+      restrictionNote: "Nhân viên đang trong thời gian thử việc, chưa có ngày phép.",
+    }
+  }
+  if (isMonthlyLeaveCapped(leaveStartDate, targetMonth)) {
+    const leftThisMonth = MONTHLY_LEAVE_CAP_DAYS - usedDaysThisMonth
+    return {
+      totalEntitlement,
+      availableToUse: Math.min(MONTHLY_LEAVE_CAP_DAYS, totalEntitlement),
+      remaining: Math.max(0, Math.min(leftThisMonth, totalEntitlement - usedDays)),
+      restrictionNote: `Trong ${MONTHLY_LEAVE_CAP_MONTHS} tháng đầu sau thử việc, mỗi tháng chỉ được nghỉ tối đa ${MONTHLY_LEAVE_CAP_DAYS} ngày phép, không cộng dồn sang tháng sau. "Còn lại" là số phép còn được dùng trong tháng này.`,
+    }
   }
 
   const officialDate = parseISO(officialDateStr)
@@ -107,15 +212,15 @@ export function calculateAvailableBalance(
   const monthsSinceOfficial = differenceInCalendarMonths(targetDate, officialDate)
   
   let availableToUse = totalEntitlement
-  let isRestricted = false
+  let restrictionNote: string | null = null
 
   // If within the first 6 months (covering the 5 month period roughly, let's be precise)
   // "05 tháng đầu tiên" -> Months 0, 1, 2, 3, 4. At month 5 (start of 6th month), restriction lifts?
   // Or is it a rolling accrual? "5 tháng đầu... mỗi tháng chỉ có 1 phép"
   // Let's interpret: Max available = (MonthIndex + 1) * 1 for the first 5 months.
   
-  if (monthsSinceOfficial < 5 && monthsSinceOfficial >= 0) {
-      isRestricted = true
+  if (targetMonth < MONTHLY_LEAVE_CAP_START.slice(0, 7) && monthsSinceOfficial < 5 && monthsSinceOfficial >= 0) {
+      restrictionNote = "Nhân viên đang trong thời gian thử việc/mới chính thức (dưới 5 tháng), quỹ phép được giới hạn 1 ngày/tháng."
       // Cap available leave to 1 day per month passed (inclusive of current month?)
       // Usually you earn leave at the END of the month.
       // But user demand "mỗi tháng chỉ có 1 phép". Let's assume 1 day becomes available at start or end.
@@ -131,6 +236,6 @@ export function calculateAvailableBalance(
     totalEntitlement,
     availableToUse,
     remaining,
-    isRestricted
+    restrictionNote
   }
 }

@@ -2,7 +2,7 @@ import { redirect } from "next/navigation"
 import { createClient } from "@/lib/supabase/server"
 import { DashboardLayout } from "@/components/layout/dashboard-layout"
 import { getMyEmployee, getMyRoles } from "@/lib/actions/employee-actions"
-import { checkCanApproveRequests, getAnnualLeaveUsage } from "@/lib/actions/request-type-actions"
+import { checkCanApproveRequests, getAnnualLeaveUsage, getAnnualLeaveUsageInMonth } from "@/lib/actions/request-type-actions"
 import { checkSaturdaySchedulePermission } from "@/lib/actions/saturday-schedule-actions"
 import { ProfileView } from "@/components/profile/profile-view"
 import { listDepartments, listPositions } from "@/lib/actions/department-actions"
@@ -10,6 +10,7 @@ import { listWorkShifts } from "@/lib/actions/shift-actions"
 import { listRoles } from "@/lib/actions/role-actions"
 import { getEmployeeJobHistory } from "@/lib/actions/job-history-actions"
 import { listSalaryStructure } from "@/lib/actions/payroll-actions"
+import { getTodayVN } from "@/lib/utils/date-utils"
 
 export default async function ProfilePage() {
   const supabase = await createClient()
@@ -50,10 +51,11 @@ export default async function ProfilePage() {
     )
   }
 
-  const [jobHistory, salaryHistory, leaveUsage] = await Promise.all([
+  const [jobHistory, salaryHistory, leaveUsage, leaveUsageThisMonth] = await Promise.all([
     getEmployeeJobHistory(employee.id),
     listSalaryStructure(employee.id),
     getAnnualLeaveUsage(employee.id, new Date().getFullYear()),
+    getAnnualLeaveUsageInMonth(employee.id, getTodayVN().slice(0, 7)),
   ])
 
   return (
@@ -68,6 +70,7 @@ export default async function ProfilePage() {
         jobHistory={jobHistory}
         salaryHistory={salaryHistory}
         leaveUsage={leaveUsage}
+        leaveUsageThisMonth={leaveUsageThisMonth}
       />
     </DashboardLayout>
   )

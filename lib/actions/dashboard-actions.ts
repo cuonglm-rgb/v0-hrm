@@ -2,7 +2,7 @@
 
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { getTodayVN, getTimePartsVN, toDateStringVN } from "@/lib/utils/date-utils"
-import { getAnnualLeaveUsage } from "@/lib/actions/request-type-actions"
+import { getAnnualLeaveUsage, getAnnualLeaveUsageInMonth } from "@/lib/actions/request-type-actions"
 import { calculateAvailableBalance } from "@/lib/utils/leave-utils"
 import { getShiftTimesForDate } from "@/lib/utils/shift-utils"
 import type { WorkShift } from "@/lib/types/database"
@@ -584,7 +584,7 @@ export async function getMyLeaveBalanceForYear(year: number): Promise<MyLeaveBal
 
   const { data: employee } = await supabase
     .from("employees")
-    .select("id, official_date")
+    .select("id, official_date, join_date")
     .eq("user_id", user.id)
     .single()
   if (!employee) return empty
@@ -600,7 +600,10 @@ export async function getMyLeaveBalanceForYear(year: number): Promise<MyLeaveBal
         ? new Date(Date.UTC(year, 0, 1))
         : new Date()
 
-  const balance = calculateAvailableBalance(employee.official_date, used, targetDate)
+  const targetMonth = year === nowYear ? getTodayVN().slice(0, 7) : `${year}-${year < nowYear ? "12" : "01"}`
+  const usedInMonth = await getAnnualLeaveUsageInMonth(employee.id, targetMonth)
+
+  const balance = calculateAvailableBalance(employee.official_date, used, targetDate, usedInMonth, employee.join_date)
   return {
     year,
     total: balance.totalEntitlement,

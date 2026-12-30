@@ -7,8 +7,9 @@ import { listWorkShifts } from "@/lib/actions/shift-actions"
 import { getUserRoles, listRoles } from "@/lib/actions/role-actions"
 import { getEmployeeJobHistory } from "@/lib/actions/job-history-actions"
 import { listSalaryStructure } from "@/lib/actions/payroll-actions"
-import { checkCanApproveRequests, getAnnualLeaveUsage } from "@/lib/actions/request-type-actions"
+import { checkCanApproveRequests, getAnnualLeaveUsage, getAnnualLeaveUsageInMonth } from "@/lib/actions/request-type-actions"
 import { EmployeeDetail } from "@/components/employees/employee-detail"
+import { getTodayVN } from "@/lib/utils/date-utils"
 
 interface EmployeeDetailPageProps {
   params: Promise<{ id: string }>
@@ -27,7 +28,7 @@ export default async function EmployeeDetailPage({ params }: EmployeeDetailPageP
     redirect("/login")
   }
 
-  const [currentEmployee, currentUserRoles, targetEmployee, departments, positions, shifts, roles, jobHistory, canApproveRequests, leaveUsage] =
+  const [currentEmployee, currentUserRoles, targetEmployee, departments, positions, shifts, roles, jobHistory, canApproveRequests, leaveUsage, leaveUsageThisMonth] =
     await Promise.all([
       getMyEmployee(),
       getMyRoles(),
@@ -39,6 +40,7 @@ export default async function EmployeeDetailPage({ params }: EmployeeDetailPageP
       getEmployeeJobHistory(id),
       checkCanApproveRequests(),
       getAnnualLeaveUsage(id, new Date().getFullYear()),
+      getAnnualLeaveUsageInMonth(id, getTodayVN().slice(0, 7)),
     ])
 
   if (!targetEmployee) {
@@ -77,6 +79,7 @@ export default async function EmployeeDetailPage({ params }: EmployeeDetailPageP
         jobHistory={jobHistory}
         salaryHistory={salaryHistory}
         leaveUsage={leaveUsage}
+        leaveUsageThisMonth={leaveUsageThisMonth}
       />
     </DashboardLayout>
   )

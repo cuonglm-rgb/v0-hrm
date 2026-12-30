@@ -60,7 +60,8 @@ export function EmployeeDetail({
   jobHistory = [],
   salaryHistory = [],
   leaveUsage = 0,
-}: EmployeeDetailProps & { leaveUsage?: number }) {
+  leaveUsageThisMonth = 0,
+}: EmployeeDetailProps & { leaveUsage?: number; leaveUsageThisMonth?: number }) {
   const router = useRouter()
   const [saving, setSaving] = useState(false)
   // Ca thực tế áp dụng hôm nay (ca được gán hết hiệu lực → ca gốc)
@@ -82,7 +83,7 @@ export function EmployeeDetail({
 
   // Calculate Leave Fund
   const currentYear = new Date().getFullYear()
-  const { totalEntitlement, availableToUse, remaining, isRestricted } = useMemo(() => {
+  const { totalEntitlement, availableToUse, remaining, restrictionNote } = useMemo(() => {
     // Note: leaveUsage passed from server is total used. 
     // We need to calculate available balance.
     // If official_date is not set, we can't calculate properly, assume 0.
@@ -99,9 +100,11 @@ export function EmployeeDetail({
     return calculateAvailableBalance(
       employee.official_date,
       leaveUsage,
-      new Date()
+      new Date(),
+      leaveUsageThisMonth,
+      employee.join_date
     )
-  }, [employee.official_date, leaveUsage])
+  }, [employee.official_date, employee.join_date, leaveUsage, leaveUsageThisMonth])
 
   const initials = employee.full_name
     ?.split(" ")
@@ -449,9 +452,9 @@ export function EmployeeDetail({
                       <span className="text-xs text-gray-400 ml-1">ngày</span>
                     </div>
                   </div>
-                  {isRestricted && (
+                  {restrictionNote && (
                     <div className="mt-2 text-xs text-amber-700 bg-amber-100 p-2 rounded">
-                      * Nhân viên đang trong thời gian thử việc/mới chính thức (dưới 5 tháng), quỹ phép được giới hạn 1 ngày/tháng.
+                      * {restrictionNote}
                     </div>
                   )}
                 </div>

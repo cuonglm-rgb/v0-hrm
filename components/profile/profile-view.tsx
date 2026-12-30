@@ -40,6 +40,7 @@ interface ProfileViewProps {
   jobHistory: EmployeeJobHistoryWithRelations[]
   salaryHistory: SalaryStructure[]
   leaveUsage: number
+  leaveUsageThisMonth: number
 }
 
 const statusColors: Record<string, string> = {
@@ -63,7 +64,8 @@ export function ProfileView({
   roles,
   jobHistory,
   salaryHistory,
-  leaveUsage
+  leaveUsage,
+  leaveUsageThisMonth
 }: ProfileViewProps) {
   const router = useRouter()
   const [saving, setSaving] = useState(false)
@@ -76,14 +78,16 @@ export function ProfileView({
 
   // Calculate Leave Fund
   const currentYear = new Date().getFullYear()
-  const { totalEntitlement, availableToUse, remaining, isRestricted } = useMemo(() => {
-    if (!employee) return { totalEntitlement: 0, availableToUse: 0, remaining: 0, isRestricted: false }
+  const { totalEntitlement, availableToUse, remaining, restrictionNote } = useMemo(() => {
+    if (!employee) return { totalEntitlement: 0, availableToUse: 0, remaining: 0, restrictionNote: null }
     return calculateAvailableBalance(
       employee.official_date,
       leaveUsage,
-      new Date()
+      new Date(),
+      leaveUsageThisMonth,
+      employee.join_date
     )
-  }, [employee?.official_date, leaveUsage])
+  }, [employee?.official_date, employee?.join_date, leaveUsage, leaveUsageThisMonth])
 
   const initials =
     employee?.full_name
@@ -301,9 +305,9 @@ export function ProfileView({
                       <span className="text-xs text-gray-400 ml-1">ngày</span>
                     </div>
                   </div>
-                  {isRestricted && (
+                  {restrictionNote && (
                     <div className="mt-2 text-xs text-amber-700 bg-amber-100 p-2 rounded">
-                      * Nhân viên đang trong thời gian thử việc/mới chính thức (dưới 5 tháng), quỹ phép được giới hạn 1 ngày/tháng.
+                      * {restrictionNote}
                     </div>
                   )}
                 </div>
