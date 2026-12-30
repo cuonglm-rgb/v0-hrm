@@ -51,8 +51,11 @@ export default async function LeaveApprovalPage() {
     redirect("/dashboard")
   }
 
-  // Đếm số phiếu pending
-  const pendingCount = employeeRequests.filter(r => r.status === "pending").length
+  // Đếm số phiếu đang chờ chính người này duyệt (không tính phiếu họ đã duyệt, đang chờ người khác).
+  // HR/Admin không có can_approve_now (undefined) nên vẫn đếm tất cả phiếu pending.
+  const pendingCount = employeeRequests.filter(
+    r => r.status === "pending" && r.can_approve_now !== false
+  ).length
 
   return (
     <DashboardLayout employee={employee} userRoles={userRoles} canApproveRequests={canApproveRequests} canAccessSaturdaySchedule={saturdayPermission.allowed}>

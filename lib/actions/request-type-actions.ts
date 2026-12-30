@@ -365,7 +365,7 @@ export async function listEmployeeRequestsWithMyApprovalStatus(filters?: {
    * và KHÔNG báo lỗi, nên lấy tất cả sẽ âm thầm mất phiếu cũ khi bảng vượt 1000.
    */
   historyFrom?: string
-}): Promise<(EmployeeRequestWithRelations & { my_approval_status?: string })[]> {
+}): Promise<(EmployeeRequestWithRelations & { my_approval_status?: string; can_approve_now?: boolean })[]> {
   const supabase = await createClient()
 
   const { data: { user } } = await supabase.auth.getUser()
@@ -534,11 +534,13 @@ export async function listEmployeeRequestsWithMyApprovalStatus(filters?: {
     const myStatus = approvalMap.get(r.id)
     const currentStep = currentStepByRequest.get(r.id)
     const myOrder = myDisplayOrderByRequest.get(r.id) ?? 1
+    // Loại phiếu "chỉ cần 1 người duyệt" không có thứ tự: ai được gán cũng duyệt được ngay,
+    // kể cả phiếu lưu nhiều bước (khớp với approveEmployeeRequest).
+    const isAnyMode = (r.request_type?.approval_mode || "any") === "any"
     const canApproveNow =
       r.status === "pending" &&
       myStatus === "pending" &&
-      currentStep != null &&
-      myOrder === currentStep
+      (isAnyMode || (currentStep != null && myOrder === currentStep))
     return {
       ...r,
       my_approval_status: myStatus,

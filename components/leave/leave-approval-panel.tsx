@@ -177,7 +177,8 @@ export function LeaveApprovalPanel({
 
   // Stats
   const stats = useMemo(() => {
-    const pending = allRequests.filter((r) => r.status === "pending")
+    // Khớp với danh sách bên dưới: chỉ đếm phiếu đã đến lượt tài khoản này
+    const pending = allRequests.filter((r) => r.status === "pending" && r.canApproveNow !== false)
     const approved = allRequests.filter((r) => r.status === "approved")
     const rejected = allRequests.filter((r) => r.status === "rejected")
     const cancelled = allRequests.filter((r) => r.status === "cancelled")
